@@ -710,7 +710,9 @@ void luaH_resize (lua_State *L, Table *t, unsigned newasize,
   Value *otherarray;
   int lhsize = nhsize == 0 ? -1 : luaO_ceillog2(nhsize);
   Table origt;  /* to keep the original table's parts */
-  if (newasize > MAXASIZE || lhsize > MAXHBITS || (1 << lhsize) > MAXHSIZE)
+  /* A dummy hash has no allocation and uses -1, not a shift count. */
+  if (newasize > MAXASIZE || lhsize > MAXHBITS ||
+      (lhsize >= 0 && twoto(lhsize) > MAXHSIZE))
     luaG_runerror(L, "table overflow");
   origt.flags = t->flags; origt.lsizenode = t->lsizenode;
   origt.asize = t->asize; origt.array = t->array; origt.node = t->node;
