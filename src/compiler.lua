@@ -17,6 +17,9 @@ return function(chunk, fail)
         out[#out+1] = s
         lines[#out] = line
     end
+    local function isControl(n)
+        return n.tag == 'if' or (n.body and n.tag ~= 'fn')
+    end
     local function save(s)
         local v = fresh()
         emit('local ' .. v .. ' = ' .. s)
@@ -51,7 +54,7 @@ return function(chunk, fail)
     end
     local function send(sink, list)
         local last = list[1]
-        if sink == 'return' and #list == 1 and (last.tag == 'if' or (last.body and last.tag ~= 'fn')) then
+        if sink == 'return' and #list == 1 and isControl(last) then
             control(last, sink)
         else
             local vs = values(list)
@@ -64,6 +67,7 @@ return function(chunk, fail)
         local t, cursor = save('{}'), save('0')
         for i, f in ipairs(fields) do
             line = f.line
+            emit('do')  -- release each field's temporaries before the next
             if f.key then
                 local k = scalar(f.key)
                 local v = expr(f.value)
@@ -74,13 +78,14 @@ return function(chunk, fail)
             else
                 local n = f.value
                 local v = expr(n)
-                if i == #fields and (n.tag == 'call' or n.tag == 'if' or (n.body and n.tag ~= 'fn')) then
+                if i == #fields and (n.tag == 'call' or isControl(n)) then
                     emit('R.append(' .. t .. ',' .. cursor .. ',' .. v .. ')')
                 else
                     emit(t .. '[' .. cursor .. '] = ' .. v)
                     emit(cursor .. ' = R.nextpos(' .. cursor .. ')')
                 end
             end
+            emit('end')
         end
         return t
     end
@@ -99,7 +104,7 @@ return function(chunk, fail)
         for i, p in ipairs(n) do
             local v = save(string.format('%s[%d]', args, i))
             default(v, p.default)
-            emit('local ' .. declare(p, false, seen, true) .. ' = ' .. v)
+            declare(p, false, seen, true, v)
         end
         if n.rest then emit('local ' .. declare(n.rest, false, seen, true) .. ' = ' .. args .. '.rest') end
         body(n.body, 'return')
@@ -209,15 +214,27 @@ return function(chunk, fail)
         if n.tag == 'rec' then
             local ref = declare(n.targets[1], true, {}, true)
             emit('local ' .. ref)
+            emit('do')
             local v = fn(n.values[1]); emit(ref .. ' = ' .. v)
+            emit('end')
         elseif n.tag == 'close' then
             local v = expr(n.values[1])
             emit('local ' .. declare(n.targets[1], true, {}) .. ' <close> = ' .. v)
         else
-            local seen = {}
+            -- Only the actual bindings survive the initializer. In particular,
+            -- don't keep a destructured source alive for the whole body.
+            local seen, refs = {}, {}
+            emit('')
+            local header = #out
+            emit('do')
             distribute(n.targets, values(n.values), function(t, v)
-                declare(t, n.tag ~= 'local', seen, false, v)
+                if t.id == '_' then return end
+                local ref = declare(t, n.tag ~= 'local', seen)
+                refs[#refs+1] = ref
+                emit(ref .. ' = ' .. v)
             end)
+            emit('end')
+            if #refs > 0 then out[header] = 'local ' .. table.concat(refs, ',') end
         end
     end
     local function jump(n)
