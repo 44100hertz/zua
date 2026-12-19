@@ -122,8 +122,12 @@ lu_byte luaT_callTMres (lua_State *L, const TValue *f, const TValue *p1,
   StkId func = L->top.p;
   setobj2s(L, func, f);  /* push function (assume EXTRA_STACK) */
   setobj2s(L, func + 1, p1);  /* 1st argument */
-  setobj2s(L, func + 2, p2);  /* 2nd argument */
-  L->top.p += 3;
+  if (p2 != NULL) {  /* has a 2nd argument? */
+    setobj2s(L, func + 2, p2);  /* 2nd argument */
+    L->top.p += 3;
+  }
+  else
+    L->top.p += 2;  /* no 2nd argument */
   /* metamethod may yield only when called from Lua code */
   if (isLuacode(L->ci))
     luaD_call(L, func, 1);
@@ -138,8 +142,8 @@ lu_byte luaT_callTMres (lua_State *L, const TValue *f, const TValue *p1,
 static int callbinTM (lua_State *L, const TValue *p1, const TValue *p2,
                       StkId res, TMS event) {
   const TValue *tm = luaT_gettmbyobj(L, p1, event);  /* try first operand */
-  if (notm(tm))
-    tm = luaT_gettmbyobj(L, p2, event);  /* try second operand */
+  if (notm(tm) && p2 != NULL)
+    tm = luaT_gettmbyobj(L, p2, event);  /* try second operand, if any */
   if (notm(tm))
     return -1;  /* tag method not found */
   else  /* call tag method and return the tag of the result */
@@ -149,7 +153,9 @@ static int callbinTM (lua_State *L, const TValue *p1, const TValue *p2,
 
 void luaT_trybinTM (lua_State *L, const TValue *p1, const TValue *p2,
                     StkId res, TMS event) {
-  if (l_unlikely(callbinTM(L, p1, p2, res, event) < 0)) {
+  /* unary operators get a single operand ('p2' is only for error messages) */
+  const TValue *p2arg = (event == TM_UNM || event == TM_BNOT) ? NULL : p2;
+  if (l_unlikely(callbinTM(L, p1, p2arg, res, event) < 0)) {
     switch (event) {
       case TM_BAND: case TM_BOR: case TM_BXOR:
       case TM_SHL: case TM_SHR: case TM_BNOT: {

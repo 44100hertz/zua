@@ -12,9 +12,7 @@ end
 function R.length(t)
     if type(t) == 'table' then
         local mt = debug.getmetatable(t)
-        local hook = mt and rawget(mt, '__len')
-        if hook == nil then return span(t) end
-        return hook(t)
+        if not mt or rawget(mt, '__len') == nil then return span(t) end
     end
     return #t
 end

@@ -760,7 +760,7 @@ void luaV_objlen (lua_State *L, StkId ra, const TValue *rb) {
       break;
     }
   }
-  luaT_callTMres(L, tm, rb, rb, ra);
+  luaT_callTMres(L, tm, rb, NULL, ra);
 }
 
 
