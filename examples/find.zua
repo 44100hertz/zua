@@ -1,0 +1,18 @@
+-- Run with ./zua examples/find.zua
+const {:print} = require("std.io")
+
+const find = fn(items, limit = 10)
+    => for i = 0, #items do
+        if items[i] > limit then break i, items[i] end
+    end
+end
+
+const samples = {4, 13, 21}
+for threshold = 10, 30, 5 do
+    const index, value = find(samples, limit: threshold)
+    if index != nil then
+        print("above", threshold, "at index", index, "value", value)
+    else
+        print("nothing above", threshold)
+    end
+end

@@ -1,6 +1,6 @@
 # Zua grammar
 
-This is a plan: once the parser exists, the grammar lives in the parser and this document is deleted. It describes syntax only; [DESIGN.md](DESIGN.md) gives meaning. Where they disagree, that is a bug in one of them.
+This grammar accompanies the [reference parser](src/parser.lua) until conformance coverage can replace it. It describes syntax only; [DESIGN.md](DESIGN.md) gives meaning. Where they disagree, that is a bug in one of them.
 
 Notation is EBNF: `{ x }` repeats zero or more times, `[ x ]` is optional, `|` separates alternatives, and quoted text is a literal token.
 
