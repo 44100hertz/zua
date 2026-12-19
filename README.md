@@ -1,8 +1,8 @@
 # Zua
 
-Zua is a proposed, deliberately incompatible fork of Lua. The aim is to keep a small embeddable language with tables, closures and multiple results, while making dependencies, argument binding and control flow explicit. Nothing is ambient: apart from a few built-in keywords, a file can use only the modules its host lets it `require`.
+Zua is a proposed, deliberately incompatible fork of Lua. The aim is to keep a small embeddable language with sparse tables, closures and multiple results, while making dependencies, argument binding and control flow explicit. There are no globals. Code gets capabilities through host-authorized `require` and values passed to it.
 
-**Status:** design only. No Lua release has been selected or imported. [Language design](DESIGN.md) records the current semantics; [open tasks](TASKS.md) tracks the work ahead.
+**Status:** design only. No Lua release has been selected or imported. See the [language design](DESIGN.md), [grammar](GRAMMAR.md), [standard library notes](LIBRARY.md) and [work plan](TASKS.md). Next is the Lua base audit.
 
 ## Initial proposal
 
@@ -21,7 +21,7 @@ These are the original requirements. Where the design has changed, [the current 
 ## How it could read
 
 ```lua
-const {samples, emit} = require("app")
+const {:samples, :emit} = require("app")
 
 const firstAbove = fn(xs, limit = 0)
     local i = 0
@@ -34,4 +34,4 @@ end
 emit(...{firstAbove(samples, limit: 10)}, label: "first above ten")
 ```
 
-If the host's `app` module supplies `samples = {4, 13, 21}`, `{firstAbove(…)}` captures both results, so `emit` receives `1` and `13` positionally, plus `label` by name. Nothing here looks up a global; `require` resolves only names the host allows.
+If the host's `app` module supplies `samples = {4, 13, 21}`, `{firstAbove(…)}` captures both results and `...` spreads the table into the argument list. `emit` receives `1` and `13` positionally, plus `label` by name. Nothing here looks up a global.

@@ -1,44 +1,68 @@
 # Zua language design
 
-This is the working specification, not an implementation. It supersedes the [initial proposal](README.md#initial-proposal) where they differ. Zua starts as "more ergonomic Lua": statement-oriented bodies, tables as the one data structure, closures and multiple results, with dependencies, argument binding and control flow made explicit. Features that do not yet fit cleanly are listed under [deferred](#deferred) rather than half-specified.
+This working specification supersedes the [initial proposal](README.md#initial-proposal). Zua is a small embeddable language built around lexical bindings, closures, sparse tables and multiple results. See the [grammar](GRAMMAR.md) for syntax, the [library notes](LIBRARY.md) for standard modules and the [work plan](TASKS.md) for implementation decisions still to make.
 
-## `nil` is absence
+## Absence, results and tables
 
-`nil` is not `null` or `undefined`. It is the same as nothing, and no construct may need to tell the two apart:
+`nil` is absence **at a particular position or key**. Storing `nil` removes a key. Reading a missing key or a missing result gives `nil`. Only `nil` and `false` are falsy; `0`, `0.0`, `""` and `{}` are truthy. No hook changes truthiness. Use `false` when an explicit falsy value must survive storage or argument binding.
 
-- Storing `nil` removes a key, so `{y: nil}` is `{}` and `{1, nil, 3}` has a gap at index `1`.
-- Passing `nil` for an argument is the same as not passing it.
-- A missing result reads as `nil`, and the number of results carries no meaning a program can observe.
-- **Only `false` and `nil` are falsy.** Everything else, including `0`, `0.0`, `""` and `{}`, is truthy, in conditions, `not`, short-circuit `and`/`or`, comparison coercion and library predicates. No hook can change this.
+There are two kinds of lists:
 
-Use `false` when an explicit falsy value must be stored or passed.
+- A **result list** has positions but no names. Interior gaps matter; trailing absence is unobservable. Returning `1, nil` is indistinguishable from returning `1`, but `1, nil, 3` has a third result.
+- A **table** is a mutable, sparse mapping. Its **raw span** is one more than its largest stored non-negative integer key, or zero if none exists. A key holding `false` counts. Structural operations use stored entries and raw span, never `__index` or `__len`.
 
-## Statements, values and exits
-
-A body is a lexical scope containing a sequence of statements: declarations (`local`, `const`), assignments and updates, control flow (`if`, `while`, `for`, `repeat`, `do`), calls, and a final exit or tail value. Spaces, newlines and indentation never decide where statements end; `;` is an optional separator that forces a boundary (for example, `f(); (g)()` rather than the chained call `f()(g)()`). Calls require parentheses; Lua's bare string and table argument forms are gone.
-
-An expression produces results. A scalar context, such as an operand or condition, takes the first result or `nil`. In any list (call arguments, constructor entries, `return`/`=>`/`break` lists, and declaration or assignment right sides), a **final entry that is a call or a value construct** (`if`, `do`, loop) contributes all its results, as in Lua; every other entry contributes one. Parentheses truncate to one result: `f((g()))` passes only `g`'s first result.
-
-### Tail values and exits
-
-A body produces a value only explicitly:
-
-- **`=> list`** is a *tail value*: it may appear only as the last statement of a body and gives that body its results. It is not a jump.
-- **`return list`** exits the enclosing function or file.
-- **`break`** exits the nearest loop. **`break @name list`** exits the loop or block labeled `@name:` with results.
-- **`continue`** advances the nearest loop (or `continue @name` a labeled loop) and carries no values.
-
-`return`, `break`, `continue` and `=>` must each be the last statement of their body, as Lua requires of `return`. A following expression is therefore always part of the exit, never a new statement.
+A scalar context takes the first result or `nil`. In a result list (declaration or assignment right side, `return`, `=>`, `break`), evaluate expressions left to right. All but the last supply one position each. A final call or control-flow expression (`if`, `do`, loop) supplies all its results, omitting trailing absence. Any other final expression supplies one position. Parentheses force one position even for a call with no results. The same adjustment applies to positional entries in a constructor, with expansion only if the entry is last in the whole constructor.
 
 ```lua
-const val = if ready then => x else => y end
+const {:unpack} = require("std.table")
+const pair = fn() => 1, 2 end
+const a, b = pair()         -- receive results
+const t = {pair()}          -- capture results as a table
+const {x, y} = t            -- destructure a table
+const first = {(pair())}    -- {1}
+return unpack(t)            -- expand raw positions into results
+```
 
-const dupref = do
-    const x = {}
-    => {x, x}
+`...e` is a **table-building operation**, not an expression or a splice in a result list. `return ...t` and `const a, b = ...t` are syntax errors. Use `unpack` when results are needed. `...name` in a signature or pattern does the converse: it collects rest entries into a table.
+
+## Bodies and control flow
+
+A body is a lexical scope containing statements and an optional final exit or tail value. Newlines and indentation do not decide statement boundaries. `;` forces a boundary: `f(); (g)()` is two calls, unlike `f()(g)()`. Calls require parentheses.
+
+**Every body follows the same rule.** Normal completion produces zero results unless the body ends in `=> list`, which supplies its results without jumping. A statement discards its results, even when it is last. There is no implicit passthrough.
+
+- `return [list]` exits the enclosing function or file.
+- `break [@name] [list]` exits the nearest loop, or the named loop or `do`, with optional results.
+- `continue [@name]` advances the nearest loop or a named loop. It carries no results.
+
+`=>`, `return`, `break` and `continue` must each be last in their immediate body. `if`, `do` and loops can be statements or expressions. The same program text computes the same results either way; only the consumer differs.
+
+| Construct | Results |
+| --- | --- |
+| Function or file | Its body's results or an explicit `return` |
+| `if` | The taken branch's results, or none if no branch is taken |
+| `do` | Its body's results or those of a labeled `break` |
+| `while`, `for`, `repeat` | The exiting `break`'s results, or none on exhaustion; each iteration's normal body results are discarded |
+
+```lua
+const abs = fn(x)
+    if x < 0 then return -x end
+    => x
 end
 
-const double = fn(x) => x * 2 end
+const choose = fn(c, x, y)
+    => if c then => x else => y end
+end
+
+const discard = fn(x)
+    if x then => 1 end       -- legal, but the statement discards 1
+end                         -- zero results
+
+const find = fn(items, limit = 10)
+    => for i = 0, #items do
+        if items[i] > limit then break i, items[i] end
+    end
+end
 
 const answer = @search: do
     while more() do
@@ -49,102 +73,112 @@ const answer = @search: do
 end
 ```
 
-| Construct | In value position yields | Unlabeled `break` |
-| --- | --- | --- |
-| File or `fn` body | `=>` or `return` results; zero results at the end | Compile error (no loop) |
-| `do … end` | Its `=>` tail, or a labeled `break` | Passes through to the enclosing loop |
-| `if … end` | The taken branch's `=>` tail; nothing if no branch is taken | Passes through |
-| `while`, `for`, `repeat` | Values carried by its `break`; nothing on exhaustion | Caught |
+Labels are `@name:` before a loop or `do`. Unlabeled `break` and `continue` pass through `if` and `do`. Missing targets, unknown labels, overlapping duplicate labels, `continue` to a non-loop and jumps across function boundaries are compile errors. There is no `goto`.
 
-- `if`, `do` and loops may appear anywhere an expression may.
-- **Tail position.** A *value body* is a file or `fn` body, a value-position `do`, or a branch of a value-position `if`. An `if` or `do` that is the last statement of a value body is itself in value position, and its results become that body's. This applies recursively, so `fn(x) if x then => 1 else => 2 end end` needs no outer `=>`, and `=> f()` there is still a proper tail call. Elsewhere, a statement's results are discarded, and an `if` or `do` statement ending in `=>` is a compile error, since the value would be lost silently.
-- An exit inside an expression abandons operands already evaluated: `f(a(), if c then return 1 end)` calls `a`, then returns `1` without calling `f`.
-- In a `fn` body, a final `=> list` is the same as `return list`. `return f(...)` and `=> f(...)` are proper tail calls unless a `const close` resource is in scope.
-- Labels are written `@name:` before a block or loop. Unknown, missing or overlapping duplicate labels, and jumps across function boundaries, are compile errors. There is no `goto`.
+An exit abandons the surrounding computation, not side effects already performed. In `f(a(), if c then return 1 end)`, `a` runs first; if `c` is truthy the function returns `1` without calling `f`.
+
+A call is a **proper tail call** when all its results pass directly to the enclosing function's or file's caller with no work or cleanup left. This includes both calls in `=> if c then => f() else => g() end` at the end of a function. It excludes `const x = do => f() end`, `return (f())`, and calls with pending cleanup, including an implicit iterator handle.
 
 ### Loops
 
-Numeric `for` loops include the start and exclude the stop: `for i = 0, n do … end` visits `0` through `n-1` for positive `n`. A positive step continues while `i < stop`; a negative step while `i > stop`. The default step is `1`; zero is an error. Integer steps use overflow-safe arithmetic near integer bounds.
+Numeric `for` includes the start and excludes the stop. `for i = 0, n do … end` visits `0` through `n-1` for positive integer `n`. A positive step continues while `i < stop`; a negative step while `i > stop`. The default step is `1`; zero is an error. Integer stepping avoids overflow at the bounds.
 
-Generic `for` loops (`for a, b in expr do … end`) evaluate `expr` once for up to two results: a zero-argument iterator callable and an optional to-be-closed handle. Each iteration calls the iterator; **a first result of `nil` stops the loop**, as in Lua. Otherwise the results bind the loop targets (names, `_` or destructuring patterns). The closing handle is closed on every loop exit under the `const close` rules.
+Generic `for a, b in expr do … end` evaluates `expr` once for up to two results: a zero-argument iterator callable and an optional closing handle. Each iteration calls the iterator. A first result of `nil` stops the loop; otherwise its results bind the loop targets (names, `_` or patterns). The handle follows the `const close` rules for the lifetime of the loop, not just one iteration.
 
-`continue` in `repeat` goes to the `until` test and cannot skip initialization of a binding in scope at that test. Loop variables are `const` within each iteration.
+Loop variables are `const` within each iteration. In `repeat`, `continue` goes to the `until` test and cannot skip initialization of a binding in scope there. The test consumes a full expression; parenthesize the loop to apply an outer operator: `(repeat break 1 until true) and false`.
 
-## Names and bindings
+## Tables and calls
 
-- Names resolve lexically. An unresolved read or write is a compile error. There is no global environment, `_ENV` or implicit prelude.
-- A small fixed set of built-ins are keywords available in every file, such as `require`, `error`, `pcall`, `type`, `tostring` and `setmetatable`. The exact set is chosen during the Lua audit. Everything else, including the standard library, is a module: `const table = require("std.table")`.
-- `local` binds mutable names; `const` forbids rebinding, not mutation of contents. Both require initialization.
-- A declaration binds a comma-separated list of targets: names, `_` wildcards, array patterns (`{a, b, ...rest}`) or object patterns (`{:a, k: p, ...rest}`). Missing values bind `nil`; excess values are dropped. Initializers see the outer scope.
-- `_` is a wildcard in bindings, destructuring and assignments. It never introduces a readable name. Function parameters must be real names.
-- `const rec f = fn(…) … end` puts `f` in scope inside its own function without allowing reassignment. It is the only recursive declaration; `local rec f` is a compile error. There is no `function`, `fn f(…)` declaration or method declaration syntax.
-- `rec` and `close` are modifiers only between `const` and a single name (or `_` for `close`). `local rec = 1` and `const close = api.close` remain ordinary declarations.
-- Assignments (`a, b = b, a`, `{a, b} = arr`, `{:a, b: x} = obj`) are statements. They use the same patterns with assignable destinations, and evaluate all destination bases and keys and all right-side values before writing.
-- Read-modify-write updates (`+=`, `-=`, `*=`, `/=`, `//=`, `%=`, `^=`, `..=`, `&=`, `|=`, `<<=`, `>>=`) take a single target. The destination is evaluated once, read once, the right side evaluated once, then written: `a[nextKey()] += delta()` calls `nextKey` before `delta`. Rebinding a constant by any means is a compile error.
+### One construction algorithm
 
-### Destructuring
+Table constructors and argument lists have exactly the same entries. Evaluate them left to right, beginning with a fresh table and a positional cursor at `0`:
 
-Destructuring evaluates its source once and reads it with **ordinary indexing**, so `__index` applies and host objects and class-style tables destructure naturally.
+1. A positional entry writes its adjusted results at successive cursor positions. Each position advances the cursor, even when writing `nil`.
+2. `k: value`, `:k` (short for `k: k`) and `[key]: value` write one key without advancing the cursor. Evaluate a computed key before its value. Both are scalar contexts.
+3. `...e` evaluates `e` in scalar context and snapshots the resulting table's raw entries and span. Copy every stored entry, adding the cursor to non-negative integer keys and leaving other keys unchanged. Advance by the source's raw span. Holes are not writes.
 
-- **Array patterns** (`{a, b, ...rest}`) read indices `0, 1, …`.
-- **Object patterns** (`{:x, key: pattern, ...rest}`) read string keys. `:x` means `x: x`; `key: pattern` renames or nests.
-- Missing (`nil`) entries take a lazy `= default` or `nil`.
-- A final `...rest` collects the raw entries not already bound into a fresh table, with array indices renumbered from `0`. Since `__index` cannot be enumerated, `rest` sees only stored entries.
-- Binding the same name twice in one pattern (other than `_`) is a compile error.
+Later writes to a key win, including deletion by `nil`. The cursor is temporary; the completed table remembers only stored entries. If `f` returns nothing (or just `nil`), `{[0]: 1, f()}` retains the `1`, while `{[0]: 1, (f())}` deletes it.
 
 ```lua
-const {user: {:name}, port: p = 80, ...rest} = config
-const {first, second, ...tail} = items
+{1, nil, 3}                     -- keys 0 and 2; span 3
+{1, ...{nil}, 3}                -- keys 0 and 1; the spread has span 0
+{1, ...{[0]: 2, [2]: 4}, 5}    -- {1, 2, nil, 4, 5}
+{[0]: 1, 2}                     -- {2}; a keyed write does not move the cursor
 ```
 
-### Scope cleanup
+`#t` defaults to raw span but may be overridden by `__len`. Strings use byte lengths. Nonrepresentable spans and out-of-range shifted keys have unspecified language behavior; implementations must still preserve host memory safety and avoid C undefined behavior. Copying sparse entries does not inherently require allocating their gaps. Dense expansion is subject to VM limits; see [library notes](LIBRARY.md#tables-and-results).
 
-`const close file = open(path)` (or `const close _ = acquire()`) binds a non-reassignable resource. Following [Lua's to-be-closed variables](https://www.lua.org/manual/5.5/manual.html#3.3.8), it accepts a value with `__close` or ignores `nil` and `false`, and rejects anything else at binding time. After evaluating any outgoing values, resources close in reverse declaration order on every scope exit, including `continue`, `break`, `return` and error unwinding (in `repeat`, after the `until` test). The hook receives the resource and the pending error or `nil`. An error raised by a hook replaces the pending error while the remaining resources continue closing. A coroutine yield suspends the scope rather than exiting it.
+### Binding a signature
 
-## Tables
+Functions have ordered, unique, named parameters, optional defaults and an optional final rest parameter `...rest`. Names are part of the public API, retained even without debug information. C functions exposed to Zua declare the same metadata. `obj.f(x)` passes only `x`; there is no `:` call or implicit `self`.
 
-Constructors start positional entries at key `0`. Keys use `:`, with `:name` short for `name: name` and `[expr]: value` for computed keys:
+Evaluate the callee first. Then `f(entries)` binds exactly as `f(...{entries})` would; the implementation need not allocate the intermediate table.
 
-```lua
-const arr = {a, b}              -- {[0]: a, [1]: b}
-const obj = {:a, :b, c: 3}      -- {a: a, b: b, c: 3}
-```
-
-- **Length.** `#t` is one more than the largest non-negative integer key, or `0` if there is none, unless `__len` handles it. So `#{[0]: true, [2]: false}` is `3`. Gaps are `nil` like any absent key. Implementations track the largest integer key so that `#` stays cheap. Strings use byte lengths.
-- **Spread.** `...e` copies every entry of table `e`. Non-negative integer keys shift by the constructor's current positional index, which then advances by `#e`. All other keys are copied unchanged, and later entries overwrite earlier ones. So `{...{«entries»}}` equals `{«entries»}`, and `{a, ...{[0]: x, [2]: y}, z}` is `{a, x, nil, y, z}`.
-- **Multiple results.** By the final-entry rule, `{f()}` captures everything `f` returns.
-- Standard sequence operations, iterator indices and byte offsets start at zero. Ranges in library APIs are half-open `[start, stop)` and reject negative or out-of-order bounds.
-
-## One call convention
-
-A function has ordered, unique, named parameters, optional defaults, and an optional final rest parameter `...rest`. Names are kept without debug information, and C functions exposed to Zua declare the same metadata, so names are part of the public API. `obj.f(x)` passes only `x`; there is no `:` call or injected `self`.
-
-**An argument list is written like a table constructor's entries**: `f(x, size: 2, ...opts)`. Calling `f(entries)` behaves as if those entries formed a table `A`, which is then bound:
-
-1. Evaluate the callee, then entries left to right. `...e` snapshots table `e` at that point. Entries may be written in any order; positional entries are numbered in the order written. Computed keys (`[k]: v`) are not allowed in argument lists; spread a table instead: `f(...{[2]: x})`.
-2. *Strip* `A`: keep string keys and non-negative integer keys. Other keys are skipped. If the positional span `#A` contains more than `SPREAD_GAP_LIMIT` gaps (default `256`, adjustable by a compiler flag), raise an error.
-3. Bind positional keys to parameters in order, and string keys to parameters by name. Binding a non-`nil` value to a parameter twice is an error: `fn(color)` called with `f("blue", color: "red")` fails.
-4. Leftovers go into the rest parameter as a fresh table: excess positional values renumbered from `0`, plus unknown names. Without a rest parameter, any leftover is an error. These checks run before any default is evaluated.
-5. Parameters still `nil` take their defaults, evaluated once in declaration order, in the defining scope with earlier parameters visible. A parameter without a default is simply `nil`; a linter may warn about missing arguments.
-6. Enter the body with parameters as mutable locals.
-
-So `f(entries)` and `f(...{entries})` bind identically, and a rest parameter forwards exactly what it received:
+1. Keep string keys and non-negative integer keys; ignore other keys.
+2. Bind positional keys to fixed parameters by index and string keys by name. A parameter supplied through both routes is an error. Repeated writes to the same key were already resolved during construction.
+3. Collect excess positional entries and unknown names in a fresh rest table. Subtract the number of fixed parameters from excess positional keys, preserving gaps. Without a rest parameter, any leftover is an error. Complete these checks before evaluating defaults.
+4. Missing parameters take their defaults, evaluated once in declaration order in the defining scope with earlier parameters visible. A parameter without a default receives `nil`.
+5. Enter the body with parameters as mutable locals.
 
 ```lua
 const pair = fn(x, y = x) => x, y end
-const wrap = fn(...rest) => g(...rest) end
+const wrap = fn(...rest) => pair(...rest) end
 
-pair(...{3, 4})            -- 3, 4
-pair(...{y: 4, x: 3})      -- 3, 4
-pair(3)                    -- 3, 3
-pair(3, y: nil)            -- 3, 3 (nil is absence, so the default applies)
-pair(3, y: false)          -- 3, false
-pair(...{[1]: 4})          -- nil, 4
+pair(3)                     -- 3, 3
+pair(3, y: nil)             -- 3, 3
+pair(3, y: false)           -- 3, false
+pair(nil, 4)                -- nil, 4
+pair(...{nil}, 4)           -- 4, 4
+pair([1]: 4)                -- nil, 4
+pair(x: 1, ...{x: 2})       -- 2, 2
+pair(x: 1, x: nil)          -- nil, nil
+pair(1, x: 2)               -- error: positional and named binding of x
 ```
 
-In result lists (`return`, `=>`, `break`), `...t` expands the positional span of `t` with gaps as `nil`. Results have no names, so string keys are skipped.
+## Names, patterns and evaluation
 
-**Files are functions with no parameters.** A file's results are what `require` returns for it. A module that needs inputs returns a function taking them:
+Names resolve lexically. Unresolved reads or writes are compile errors. There is no global environment or `_ENV`. A small fixed set of built-ins, including `require`, are first-class lexical bindings that cannot be rebound. Their spellings are valid field and argument keys. The Lua audit will settle the full set (candidates include `error`, `pcall`, `type`, `tostring` and `setmetatable`). Everything else comes from modules or values passed to the code.
+
+- `local` binds mutable names. `const` forbids rebinding, not mutation of contents. Both require initialization. Initializer expressions see the outer scope; missing results bind `nil` and excess results are dropped.
+- A declaration introduces names, `_` wildcards or patterns. Duplicate names anywhere in one declaration or loop target list are compile errors. Separate declarations may shadow earlier bindings.
+- `_` consumes a position or field without introducing a readable name. It may repeat. Function parameters, including rest parameters, must be real names.
+- `const rec f = fn(…) … end` puts `f` in scope inside its own function. This is the only recursive declaration. `local rec f` is a compile error. There is no named function or method declaration syntax.
+- `rec` and `close` are modifiers only between `const` and a single name (or `_` for `close`). `local rec = 1` and `const close = api.close` are ordinary declarations.
+
+### Destructuring
+
+Evaluate the source once. Read fields in source order using **ordinary indexing**, including `__index`. Positional and keyed fields may mix. Only positional fields advance the pattern cursor, starting at `0`. `:x` means `x: x`; `key: target` renames or nests. A missing field takes a lazy `= default` or `nil`. Defaults in declarations can see bindings already introduced by earlier fields.
+
+A final `...rest` collects unconsumed raw entries of a table into a fresh table. Exclude consumed keys, including wildcards. Shift remaining non-negative integer keys down by the number of positional fields, preserving gaps. Virtual entries from `__index` cannot be enumerated. Collecting rest requires a table even when ordinary indexing works on other objects.
+
+```lua
+const {user: {:name}, port: p = 80, ...rest} = config
+const {first, :tag, second = first, ...tail} = items
+const {_, ...suffix} = {[0]: 1, [4]: 5}    -- suffix is {[3]: 5}
+```
+
+### Evaluation and assignment
+
+Evaluate subexpressions left to right, subject to short-circuiting, branch selection and lazy defaults. Assignment is a statement. It uses the same patterns with assignable destinations:
+
+1. Evaluate destination bases and keys once, left to right.
+2. Evaluate all right-hand expressions left to right.
+3. Destructure in source order, including ordinary reads and any needed defaults.
+4. Perform the writes. Their relative order is left to the Lua audit. Writes are not transactional; a failing hook need not undo earlier writes.
+
+Reject statically identifiable duplicate destinations, including `x, x = 1, 2` and `{:x, y: x} = t`. No runtime alias check is required for `a[i], a[j] = 1, 2`. Rebinding a constant by any means is a compile error.
+
+A read-modify-write update (`+=`, `-=`, `*=`, `/=`, `//=`, `%=`, `^=`, `..=`, `&=`, `|=`, `<<=`, `>>=`) has one destination. Evaluate it once, read once, evaluate the right side once, then write. In `a[nextKey()] += delta()`, `nextKey` runs before `delta`.
+
+## Scope cleanup and coroutines
+
+`const close file = open(path)` or `const close _ = acquire()` registers a non-reassignable resource. Accept a value with `__close`, ignore `nil` and `false`, and reject anything else at binding time. Evaluate outgoing values before closing. Close in reverse declaration order when scopes unwind, including on `continue`, `break`, `return`, normal completion and error unwinding. In `repeat`, resources in scope at the `until` test remain open through the test.
+
+The hook receives the resource and the pending error or `nil`. A hook error replaces the pending error or normal exit; remaining resources still close. Follow [Lua's closing and coroutine lifecycle](https://www.lua.org/manual/5.5/manual.html#3.3.8), including restrictions on yielding from hooks. Yield suspends a scope. Abandoning a suspended coroutine does not guarantee cleanup. An unhandled error reported by `coroutine.resume` leaves its stack intact; `coroutine.close` unwinds it. `coroutine.wrap` closes on error.
+
+## Files, modules and authority
+
+Files are parameterless functions. A module that needs inputs can return a function:
 
 ```lua
 -- car.lua
@@ -157,23 +191,17 @@ end
 const lemonCar = require("car")(lemon: true)
 ```
 
-The host decides which module names `require` can resolve, per file or state. That is how capabilities are granted: a file can use only what it can require plus the built-in keywords.
+`require(name)` resolves and authorizes the request through the host **before consulting the cache**, even on a hit. The host determines module identity, so identical spellings need not resolve to the same module. A `require` value retains its defining file's authority when passed elsewhere. Code can delegate capabilities by passing that value or any other object it holds.
 
-## Operators and library boundaries
+The cache is keyed by resolved identity. On a miss, mark the module loading and invoke its loader with no arguments. Reentering a loading module is an error. Failure clears the loading entry and propagates the error, allowing a retry. Success caches the whole result list, including `false` or zero results, and returns it unchanged on this and subsequent calls. Mutable results are shared. There is no synthetic `true`, extra loader-data result, public `package.loaded` or ambient filesystem or native-library search.
 
-- No automatic conversion between strings and numbers. `"2" == 2` is false; `"2" + 1` and `"n=" .. 2` are type errors. `!=` replaces `~=`; the old spelling is invalid, not an update operator.
-- Bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and their update forms are retained from Lua.
-- Arithmetic, bitwise, concat and length metamethods may yield any type. Comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) coerce metamethod results by truthiness and always yield a boolean; `!=` is `not (a == b)`. A write hook's results are ignored. Operator hooks receive exact operands, without Lua's duplicate second operand for `__unm` and `__len`. `__call` receives the called object as its first positional argument, followed by the supplied arguments under the normal call convention.
-- Primitive types have no shared metatables, so no capability leaks between files through them.
-- Coroutines are retained.
-- Regular expressions use [POSIX ERE](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap09.html#tag_09_04)-style literals, escapes, `.`, bracket sets and ranges, anchors, grouping, alternation and `* + ?`, with leftmost-longest matching over UTF-8 scalar values and [Unicode properties](https://www.unicode.org/reports/tr18/) such as `\p{L}` and `\p{Greek}`. Invalid UTF-8 and unsupported syntax are rejected. There are no Lua patterns. `regex.find(text, pattern)` yields zero-based, half-open byte offsets, or nothing if there is no match; `regex.find("é!", "^")` yields `0, 0`, which is truthy.
+## Operators
+
+- No automatic conversion between strings and numbers. `"2" == 2` is false; `"2" + 1` and `"n=" .. 2` are type errors. `!=` replaces `~=`. Lua's bitwise operators remain; XOR (`~`) has no update form.
+- Arithmetic, bitwise, concat and length metamethods may return any type. Comparisons coerce hook results by truthiness and always yield booleans; `!=` is `not (a == b)`. Write hook results are ignored.
+- Operator hooks receive exact operands, without Lua's duplicate operand for `__unm` and `__len`. `__call` receives the called object first, followed by the supplied arguments under normal binding rules.
+- Primitive types have no shared metatables.
 
 ## Deferred
 
-- **`match`** and multi-result patterns such as `case nil, err`. Revisit once the grammar is stable; arms are expected to use the same `=>` tail values.
-- **Pipe operator (`|>`).** With argument lists defined as tables, `a |> f(b)` may reduce to `f(...{a}, b)`, but this waits on `match` and the grammar.
-- **Immutable data structures** (vectors, records, persistent `put`, `map`/`filter`/`fold`).
-- **Structured errors and cleanup cause chaining.** Lua's error values and `__close` replacement behavior apply for now.
-- **Regex details:** capture groups (POSIX submatch rules are hard to implement), a start offset for iterating matches, and the size cost of Unicode script tables.
-
-The compatibility cuts are intentional. When auditing upstream Lua, keep machinery needed for a specified behavior or for embedding: removing global lookup must not remove lexical captures, and removing Lua's anonymous `...` varargs must not remove multiple results or proper tail calls.
+`match`, pipes, immutable collections and structured error chaining are not part of the current language. Keep the Lua machinery needed for embedding, lexical captures, multiple results and proper tail calls while removing displaced features. The [Lua audit](TASKS.md) comes before implementation.

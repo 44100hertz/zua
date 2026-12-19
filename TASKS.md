@@ -2,21 +2,27 @@
 
 ## Foundation
 
-- [x] Initialize a Git repository.
-- [x] Record the [initial proposal](README.md#initial-proposal).
-- [x] Document the remaining work here.
-- [x] [Review the proposal](DESIGN.md) and recommend one consistent set of semantics.
-- [x] Defer `match`, the pipe and immutable data structures; settle `nil` as absence, `=>` tail values and table-shaped argument lists.
+- [x] Initialize the repository and record the [initial proposal](README.md#initial-proposal).
+- [x] Review the proposal and write the [working design](DESIGN.md) and [grammar](GRAMMAR.md).
+- [x] Simplify bodies and exits, distinguish results from sparse tables, share constructor and call syntax, and move expansion to [library `unpack`](LIBRARY.md#tables-and-results).
+- [x] Specify evaluation phases, module caching and authority, and Lua-style coroutine cleanup. Defer `match`, pipes and immutable collections.
 
-## Open tasks, in order
+## Next: audit Lua and choose a base
 
-1. [x] **Write a [formal grammar](GRAMMAR.md)** and check it for ambiguities and contradictions with the design.
-2. [x] **Resolve the questions the grammar raised** (tail-position passthrough).
-3. [ ] **Choose the Lua base.** Prefer the newest suitable release. Compare the cost of changing parsing, result handling, function metadata, tables and the C embedding API. Audit unmentioned Lua features individually, choose the built-in keyword set, and record the selected release and rationale before importing it.
-4. [ ] **Write conformance tests before implementation.** Cover every row below, including rejected programs, runtime errors and host calls. Use the [README example](README.md#how-it-could-read) as an end-to-end case.
-5. [ ] **Implement one change at a time.** Work through the same rows, keeping passing tests green. Remove displaced syntax, library paths and unused machinery as each replacement lands.
-6. [ ] **Build tooling.** Start with a runner and diagnostics. Add editor support or an LSP for lexical names, signatures and named arguments.
-7. [ ] **Optimize.** Measure representative programs, including calls and table spreads. Keep the conformance suite passing and compare before/after measurements.
+Compare Lua 5.4 and 5.5, preferring the newest suitable release. Record the choice and rationale before importing code. Check unmentioned Lua features individually, including what must survive for embedding.
+
+- **Parser and VM:** assess grammar changes, result adjustment, exits from expressions, proper tail calls, closing scopes and coroutine lifecycle.
+- **Assignments:** inspect the compiler's destination handling and settle final write order, including observable write hooks. Preserve left-to-right evaluation and the read-before-write phases.
+- **Tables and numbers:** assess zero-based storage, cheap raw span, sparse copies, numeric loop bounds and safe handling of unrepresentable spans and shifted keys.
+- **Calls and limits:** assess positional fast paths, retained signatures, stripped bytecode and C APIs. Identify stack/result limits and check `unpack` before expansion. Determine whether any call path must materialize sparse gaps and needs a separate guard.
+- **Embedding and library:** choose the built-in binding set, host resolver and cache interfaces, retained libraries and removal of ambient lookup paths. Preserve captures, multiple results and proper tail calls.
+
+## After the audit
+
+1. **Write conformance cases before implementation.** Include rejected programs, runtime failures and host calls, not just successful examples.
+2. **Build a vertical slice.** Start with the [README example](README.md#how-it-could-read) and the value-returning `find` loop in [the design](DESIGN.md#bodies-and-control-flow). Implement one change at a time, running tests and removing displaced machinery as replacements land.
+3. **Finish coverage and tooling.** Add a runner and diagnostics, then editor support for lexical names, signatures and named arguments. Retire the temporary grammar document once the parser and tests express it.
+4. **Optimize.** Measure representative programs, including calls and table spreads. Keep the conformance suite passing and compare before/after measurements.
 
 ## Coverage and implementation checklist
 
@@ -24,11 +30,13 @@ Mark the two columns independently. Neither tests nor implementation exist yet.
 
 | Area | Include these boundaries | Tests | Implemented |
 | --- | --- | :---: | :---: |
-| Scope and modules | No globals or implicit `:` receiver, built-in keywords, host-controlled `require`, files as parameterless functions, `fn`, `const rec` only, reject `local rec f`, contextual modifiers, captures, `const` versus mutation | ☐ | ☐ |
-| Bodies and exits | `=>` only as a tail, value-position `if`/`do`/loops, tail-position passthrough through `if`/`do`, other `if`/`do` statements ending in `=>` rejected, exits last in body, exits abandoning operands, proper tail calls, optional `;` | ☐ | ☐ |
-| Control flow and cleanup | `@name:` labels, unlabeled `break` passing through `do`/`if`, `continue`, `const` loop vars, generic `for` stopping on `nil` and closing its handle, `repeat` test scope, `const close` order and error replacement | ☐ | ☐ |
-| Tables | Zero-based constructors, `{:a, k: v, [k]: v}`, `nil` absence, `#` as largest integer key + 1, spread shifting and copying all keys, last-call capture in `{f()}`, half-open library offsets, numeric `for` stops in both directions | ☐ | ☐ |
-| Operators | Multi-target and destructuring assignments, single-evaluation updates, bitwise ops and updates, `!=`, invalid `~=`, no coercions, boolean comparisons, exact-arity `__unm`/`__len`/`__call`, no primitive metatables | ☐ | ☐ |
-| Destructuring | Array and object patterns through `__index`, `:name`, aliases, nesting, defaults on `nil`, raw-entry rest renumbered from `0`, duplicate bindings | ☐ | ☐ |
-| Calls | Retained names, table-shaped argument lists, stripping and the gap limit, duplicate non-`nil` bindings, single rest parameter and forwarding, checks before defaults, `nil` triggering defaults, C signature metadata | ☐ | ☐ |
-| Regex and removals | UTF-8 scalars, categories and scripts, invalid input, byte spans, truthy empty match at offset zero versus no match, rejected legacy syntax (`function`, `~=`, bare string and table calls, `:` calls, `goto`) | ☐ | ☐ |
+| Scope | No globals or implicit `self`, lexical built-ins versus keys, captures, `const` versus mutation, contextual `rec` and `close`, `const rec` only, shadowing versus duplicate declarations | ☐ | ☐ |
+| Modules | Parameterless files, authorization even on cache hits, resolved identity, delegated `require`, shared objects, zero/false/multiple results, cycles and retry after errors | ☐ | ☐ |
+| Bodies and parsing | Explicit `=>`, discarded statement and iteration results, no tail passthrough, valued breaks to statement targets, exits last, abandoned operands, greedy `until` and suffixes, `;`, proper tail calls versus pending work | ☐ | ☐ |
+| Loops and cleanup | Labels and `continue`, `repeat` test scope, half-open numeric bounds both ways, `const` loop vars, iterator stop on `nil`, implicit handles, reverse close order, hook errors, yield, failed `resume`, `close` and `wrap` | ☐ | ☐ |
+| Results | Scalar adjustment, final call/control-flow expansion, parentheses, interior gaps versus trailing absence, forbidden loose spreads, capture and raw `unpack`, dense and sparse expansion limits | ☐ | ☐ |
+| Tables | Zero-based cursor, keyed writes, deletion, raw span versus `__len`, spread snapshots and shifts, holes versus explicit `nil`, no structural hooks, half-open library offsets | ☐ | ☐ |
+| Assignment and patterns | Destination/RHS/destructuring/write phases, duplicate destinations, single-evaluation updates, mixed patterns, `__index`, nested lazy defaults, earlier bindings, wildcard consumption, sparse raw rest | ☐ | ☐ |
+| Calls | Same fields as constructors including computed keys, repeated keys versus double binding, key filtering, sparse arguments, rest forwarding, checks before defaults, earlier parameters, retained names and C metadata | ☐ | ☐ |
+| Operators | No coercion, boolean comparisons, `!=`, no XOR update, exact hook operands, unrestricted length results, `__call`, no primitive metatables | ☐ | ☐ |
+| Library and removals | UTF-8 scalars, categories and scripts, invalid input, byte spans, empty match at zero versus failure, rejected legacy syntax (`function` declarations, `~=`, bare string and table calls, `:` calls, `goto`) | ☐ | ☐ |

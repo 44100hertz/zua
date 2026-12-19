@@ -10,7 +10,7 @@ Whitespace, including newlines, separates tokens and is otherwise ignored. Comme
 
 **Reserved words:** `and break const continue do else elseif end false fn for if in local nil not or repeat return then true until while`.
 
-`rec` and `close` are ordinary names, read as modifiers only in the positions given below. Built-in keywords such as `require` and `error` are names that resolve to built-ins and cannot be rebound; the grammar treats them as `Name`.
+`rec` and `close` are ordinary names, read as modifiers only in the positions given below. Built-ins such as `require` are lexical bindings, not reserved words. `Name` includes `_`; the checker distinguishes a wildcard from a binding.
 
 **Symbols**, longest match first:
 
@@ -56,23 +56,22 @@ ifexp       = "if" expr "then" body
 (* Declarations *)
 decl        = "local" targetlist "=" exprlist
             | "const" "rec" Name "=" fnlit
-            | "const" "close" ( Name | "_" ) "=" expr
+            | "const" "close" Name "=" expr
             | "const" targetlist "=" exprlist ;
 
 targetlist  = target { "," target } ;
-target      = Name | "_" | pattern ;
+target      = Name | pattern ;
 
 pattern     = "{" [ pfield { "," pfield } [ "," ] ] "}" ;
-pfield      = ptarget [ "=" expr ]                    (* positional *)
-            | Name ":" ptarget [ "=" expr ]           (* keyed *)
+pfield      = target [ "=" expr ]                     (* positional *)
+            | Name ":" target [ "=" expr ]            (* keyed *)
             | ":" Name [ "=" expr ]                   (* shorthand *)
-            | "..." ( Name | "_" ) ;                  (* rest, last only *)
-ptarget     = target ;                     (* in assignments: also dest *)
+            | "..." Name ;                            (* rest, last only *)
 
 (* Assignments and updates *)
 assign      = desttarget { "," desttarget } "=" exprlist ;
-desttarget  = dest | "_" | destpattern ;
-destpattern = pattern ;                    (* ptarget widened to desttarget *)
+desttarget  = dest | destpattern ;
+destpattern = pattern ;                    (* recursively replace target in pfield with desttarget *)
 dest        = Name | suffixedexp ( "." Name | "[" expr "]" ) ;
 update      = dest updateop expr ;
 updateop    = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^="
@@ -80,8 +79,7 @@ updateop    = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^="
 callstat    = suffixedexp args ;
 
 (* Expressions, lowest precedence first; ".." and "^" are right-associative *)
-exprlist    = entry { "," entry } ;
-entry       = expr | "..." expr ;
+exprlist    = expr { "," expr } ;
 expr        = andexp { "or" andexp } ;
 andexp      = cmpexp { "and" cmpexp } ;
 cmpexp      = borexp { ( "<" | ">" | "<=" | ">=" | "==" | "!=" ) borexp } ;
@@ -106,44 +104,33 @@ params      = param { "," param } [ "," "..." Name ] [ "," ]
             | "..." Name [ "," ] ;
 param       = Name [ "=" expr ] ;
 
-table       = "{" [ field { "," field } [ "," ] ] "}" ;
+(* Constructors and arguments share one entry grammar. *)
+table       = "{" [ fields ] "}" ;
+args        = "(" [ fields ] ")" ;
+fields      = field { "," field } [ "," ] ;
 field       = expr
             | Name ":" expr
             | ":" Name
             | "[" expr "]" ":" expr
             | "..." expr ;
-
-args        = "(" [ arg { "," arg } [ "," ] ] ")" ;
-arg         = expr | Name ":" expr | ":" Name | "..." expr ;
 ```
 
-## Rules the grammar does not express
+## Parsing conventions
 
-The checker enforces these after parsing:
+The EBNF describes the forms, not a fixed-lookahead parsing algorithm. These rules disambiguate it:
 
-- `callstat` must end in a call, and `dest` must end in a field or index, not a call.
-- `=>` ends only a value body: a `fn` body, a file, a value-position `do`, or a branch of a value-position `if`. An `if` or `do` that is the last statement of a value body is in value position (tail-position passthrough). `=>` is rejected at the end of a loop body or of any other statement-position `if` or `do`.
-- Unlabeled `break` needs an enclosing loop; `break` with values needs that loop to be in value position. `continue @name` must name a loop.
-- `const rec` requires a single name and a function literal; `local rec f` produces a targeted error.
-- A rest (`...name`) is the last entry of a pattern or parameter list. Names are unique within one pattern or parameter list, except `_`.
-- Pattern defaults and keys are evaluated only when destructuring reaches them.
-- Common Lua habits get targeted errors: `function`, `~=`, `f"str"`, `f{…}`, `a:b()`, `{k = v}` in a constructor or argument list, `::label::` and `goto`.
+1. **Greedy suffixes.** Parse a name or parenthesized expression and consume all available field, index and call suffixes. A statement ending in a call can be a call statement; an assignment or update destination must be a bare name or end in a field or index. Thus `x = f` followed by `(g)()` is `x = f(g)()`; write `x = f; (g)()` for two statements.
+2. **Greedy loop test.** After `until`, parse a full expression. In `const x = repeat break 1 until true and false` the test is `true and false`, so the break gives `x` the value `1`. Write `(repeat break 1 until true) and false` for the outer operation.
+3. **Statement starts.** Only names and parenthesized expressions take suffixes. Write `(fn() end)()` to call a literal. A leading `{` in a statement starts an assignment pattern, not a table call. Within a field, `Name ":"` starts a keyed field; positional and keyed fields may mix.
+4. **Contextual names.** After `const`, read `rec` or `close` as a modifier only when followed by a name. Thus `const rec = 1` and `const close = api.close` are ordinary declarations.
+5. **Exit lists.** After `break`, `@a:` begins a labeled expression in the results; `@a` without the colon names the target. A following expression belongs to a `return` or `break` even across a newline. Only a body terminator or optional final semicolon can follow a completed last statement.
 
-## Findings
+## Static checks and diagnostics
 
-Ambiguities and contradictions found while writing the grammar.
-
-**Resolved by the grammar:**
-
-1. **Statement boundaries need no newline rule.** A statement cannot start with an infix or postfix token, so `-`, `~`, `[`, `.`, binary operators and string literals at the start of a line always continue the previous expression, and that is the only reading. `{` cannot continue an expression, since there is no table-call form, so `res = foo(x, y)` followed by `{:x, :y} = res` is two statements.
-2. **Destructuring needs no cover grammar.** A table constructor is a `simpleexp`, not a `suffixedexp`, so it can neither be called nor indexed, and `{` at the start of a statement can only begin a pattern. The parser knows which it is reading from the first token.
-3. **Value constructs are not suffixable.** `if`, `do`, loops and `fn` literals are `simpleexp`s, so `if … end(x)` and `fn() end()` are errors; write `(fn() end)()`. At the start of a statement they always parse as statements.
-4. **`exprlist` after an exit is unambiguous.** `laststat` must end its body, and nothing that can start an expression can follow a body (`end`, `else`, `elseif`, `until`, end of file). So `break x` and `return f()` read the same however they are spaced.
-5. **Lookahead.** The grammar is LL(2): `Name ":"` versus `expr` in fields, arguments and patterns; `for Name "="` versus `for targetlist "in"`; and `const rec`/`const close` followed by a name versus `const rec =`. One case needs a third token: after `break`, `@a` followed by `:` is a labeled block in the value list, while `@a` followed by anything else is the break target. Lua's prefix-expression trick handles `assign`, `update` and `callstat`: parse a `suffixedexp`, then decide from the next token.
-
-**Remaining hazards:**
-
-6. **`(` at the start of a statement** still continues a call: `x = f` followed by `(g)()` is `x = f(g)()`. This is Lua's one ambiguity, and `;` separates. A linter could warn when a `(` that continues a call starts a new line.
-7. **A leftover `return` with loops as expressions.** In Lua, a stray debugging `return` before more code is a syntax error. In Zua, `return` followed by `if …`, `do …` or a loop at the end of a body parses as returning that construct's value, and runs it. Accepting this is probably fine, since the "exit is last" rule still catches it when any statement follows.
-8. **Pattern defaults look like Lua tables.** `const {a = 1} = t` binds `a` from index 0 with default `1`, while Lua readers see a table with key `a`. That is not an ambiguity, since Zua constructors use `:`, but it is worth a lint for `{Name = …}` patterns.
-9. **`=> if` in tail position.** A body whose value came from an `if` had to say so twice: `fn(x) => if x then => 1 else => 2 end end`. Resolved by tail-position passthrough: an `if` or `do` ending a value body passes its `=>` up, so `fn(x) if x then => 1 else => 2 end end` works without new syntax.
+- Every body accepts the same last statements. An explicit `=>` is legal even when the results are discarded. A final control-flow statement never implicitly supplies its enclosing body's results.
+- Check jumps against enclosing targets in the same function. Unlabeled `break` and `continue` need a loop. A labeled `break` can target a loop or `do`; `continue` can target only a loop. Reject overlapping duplicate labels and `continue` past initialization of a binding visible at a `repeat` test.
+- Reject unresolved reads and writes, rebinding built-ins, and assignment or update of constants. Built-in spellings are legal as keys. `const rec` requires one real name and a function literal; diagnose `local rec f` explicitly.
+- Names must be unique across a declaration, loop target list or parameter list, including nested patterns and rest. `_` may repeat as a wildcard but is never a parameter, readable binding or update destination. Separate declarations may shadow ordinary bindings.
+- Rest must be last. Reject statically identifiable duplicate assignment destinations, excluding wildcards; do not require runtime alias checks.
+- Spread is a field, not an expression. Reject `return ...t`, `=> ...t`, `break ...t`, `const a, b = ...t` and `a, b = ...t`. Suggest destructuring for assignment or a call to `unpack` for results.
+- Diagnose displaced Lua syntax where unambiguous: function declarations, `~=`, `f"str"`, `f{…}`, `a:b()`, `{k = v}` in a constructor, `::label::` and `goto` statements. In a pattern, `{k = v}` is a positional field with a default, not a keyed field.
