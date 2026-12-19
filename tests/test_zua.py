@@ -1,0 +1,121 @@
+"""Black-box cases. No Lua installation or access to interpreter internals needed."""
+from pathlib import Path
+import subprocess
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Zua(unittest.TestCase):
+    def run_zua(self, source, *options):
+        return subprocess.run([ROOT / 'zua', *options, '-e', source], cwd=ROOT,
+                              text=True, capture_output=True, timeout=5)
+
+    def expect(self, source, expected, *options):
+        result = self.run_zua(source, *options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, expected + ('\n' if expected else ''))
+
+    def test_readme(self):
+        code = (ROOT / 'README.md').read_text().split('## How it could read')[1]
+        self.expect(code.split('```lua')[1].split('```')[0], 'first above ten\t1\t13',
+                    '--module', 'app=tests/app.zua')
+
+    def test_find(self):
+        self.expect('''
+            const find = fn(items, limit = 10)
+                => for i = 0, #items do
+                    if items[i] > limit then break i, items[i] end
+                end
+            end
+            const t = {4, 13, 21}
+            const i, v = find(t)
+            => i, v, find(t, 30), find(limit: 15, items: t)
+        ''', '1\t13\tnil\t2\t21')
+
+    def test_recursion(self):
+        self.expect('''const rec sum = fn(n, acc = 0)
+            => if n == 0 then => acc else => sum(n-1, acc+n) end
+        end
+        => sum(100000)''', '5000050000')
+
+    def test_tables(self):
+        self.expect('''const {:unpack} = require("std.table")
+            const f = fn() => nil end
+            const a = {1, [0]: 2, ...{nil, false}, 4}
+            const b = {[0]: 9, f()}
+            const c = {[0]: 9, (f())}
+            return #b, #c, #a, unpack(a)''', '1\t0\t4\t2\tnil\tfalse\t4')
+
+    def test_sparse(self):
+        self.expect('''const {:unpack} = require("std.table")
+            const f = fn(x, ...args) => x, #args, args.tag end
+            const t = {[1000000000]: 7, tag: "ok"}
+            const ok = pcall(unpack, t)
+            => ok, f(3, ...t)''', 'false\t3\t1000000001\tok')
+
+    def test_binding(self):
+        self.expect('''local hits = 0
+            const bump = fn() hits += 1 return hits end
+            const pair = fn(a = bump(), b = a) => a,b end
+            const ok = pcall(fn() pair(b: 3, bad: 4) end)
+            => ok, hits, pair(a: false), pair(a: 4, ...{a: nil}, a: 5)''',
+                    'false\t0\tfalse\t5\t5')
+
+    def test_patterns(self):
+        self.expect('''const {a, :tag, b = a, child: {:v}, ...t} =
+            {7, [4]: 8, tag: "hi", child: {v: false}}
+            => a,b,tag,v,#t,t[2],t.tag == nil''', '7\t7\thi\tfalse\t3\t8\ttrue')
+
+    def test_assignment(self):
+        self.expect('''local key = 0
+            local calls = ""
+            const t = setmetatable({}, {__newindex: fn(t,k,v) calls ..= tostring(k) end})
+            const f = fn() key = 2 return 4,5 end
+            t[key], t[1] = f()
+            => calls''', '10')
+
+    def test_control(self):
+        self.expect('''local s = 0
+            const x = @outer: do
+                for n = 5, 0, -1 do
+                    if n == 4 then continue end
+                    if n == 2 then break @outer s end
+                    s += n
+                end
+            end
+            => x''', '8')
+
+    def test_cleanup(self):
+        self.expect('''local n = 0
+            const mt = {__close: fn(x, err) n += x.n end}
+            for i = 0, 3 do const close _ = setmetatable({:n}, mt) n += 1 end
+            => n''', '7')
+
+    def test_hooks(self):
+        self.expect('''const obj = setmetatable({5}, {
+              __len: fn(x) => "length" end, __call: fn(self, x) => self[0]+x end,
+              __index: fn(x,k) => 10 end})
+            const {a,b} = obj
+            => #obj, obj(x: 8), a,b, #{...obj}''', 'length\t13\t5\t10\t1')
+
+    def test_rejected(self):
+        for code in ['return print', 'local x', 'const x = 1 x += 1', 'error = 2',
+                     'local a,a = 1,2', 'local a = 1 a,a = 1,2', 'return ...t',
+                     'local rec f = fn() end', 'break', 'continue', 'return 1 ~= 2',
+                     'const f = fn(_) end', 'return 1; return 2', 'error"bad"',
+                     'function foo() end', 'return {x = 1}', 'return _ENV']:
+            with self.subTest(code=code):
+                r = self.run_zua(code, '--check')
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(':1:', r.stderr)
+
+    def test_failures(self):
+        for code in ['return "2" + 2', 'return "foo" .. 1', 'for i=1,2,0 do end',
+                     '(fn(x) end)(1,x: 2)', 'require("os")', 'const close f = 1']:
+            with self.subTest(code=code):
+                self.assertEqual(self.run_zua(code).returncode, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

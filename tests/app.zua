@@ -1,0 +1,5 @@
+const {:print} = require("std.io")
+return {
+    samples: {4, 13, 21},
+    emit: fn(index, value, label) print(label, index, value) end,
+}
