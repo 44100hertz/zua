@@ -1,14 +1,13 @@
 """Black-box module loading cases. No Lua installation or interpreter internals needed."""
 from pathlib import Path
-import subprocess
 import tempfile
 import textwrap
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness import ZuaCase
 
 
-class Modules(unittest.TestCase):
+class Modules(ZuaCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -18,10 +17,6 @@ class Modules(unittest.TestCase):
         path = self.tmp / filename
         path.write_text(textwrap.dedent(source).strip() + '\n', encoding='utf-8')
         return path
-
-    def run_zua(self, source, *options):
-        return subprocess.run([ROOT / 'zua', *options, '-e', source], cwd=ROOT,
-                              text=True, capture_output=True, timeout=5)
 
     def test_authorized_module_and_dependency(self):
         helper = self.write_module('helper.zua', 'return 7')

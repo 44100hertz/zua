@@ -1,21 +1,10 @@
 """Black-box control-flow cases. No Lua installation or interpreter internals needed."""
-from pathlib import Path
-import subprocess
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness import ZuaCase
 
 
-class Control(unittest.TestCase):
-    def run_zua(self, source, *options):
-        return subprocess.run([ROOT / 'zua', *options, '-e', source], cwd=ROOT,
-                              text=True, capture_output=True, timeout=5)
-
-    def expect(self, source, expected, *options):
-        result = self.run_zua(source, *options)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, expected + ('\n' if expected else ''))
-
+class Control(ZuaCase):
     def rejects(self, *codes):
         for code in codes:
             with self.subTest(code=code):
@@ -167,6 +156,107 @@ class Control(unittest.TestCase):
             for x = 1.5, 1.5, 0.5 do d += 1 end
             => a, b, c, d
         ''', '4\t4\t2\t0')
+
+    def test_coroutine_resume_yield_close_failed_resume(self):
+        self.expect('''
+            const {:create, :resume, :yield, :close, :status} = require("std.coroutine")
+            local log = ""
+            const mt = {__close: fn(obj, err)
+                log ..= obj.name .. ":" .. tostring(err) .. ";"
+            end}
+            const res = fn(name) => setmetatable({:name}, mt) end
+            const co = create(fn(a)
+                const x = yield(a + 1)
+                const y = yield(x * 2)
+                => y + 3
+            end)
+            local r1, v1 = resume(co, 4)
+            local r2, v2 = resume(co, 10)
+            local r3, v3 = resume(co, 7)
+            local r4, v4 = resume(co, 99)
+            const s = create(fn()
+                const close h = res("s")
+                yield("pause")
+            end)
+            local s1, sv = resume(s)
+            local sc, sce = close(s)
+            const bad = create(fn()
+                const close a = res("a")
+                const close b = res("b")
+                error("failure")
+            end)
+            local b1, be = resume(bad)
+            const before_close = log
+            local bc, bce = close(bad)
+            local b2, be2 = resume(bad)
+            => r1, v1, r2, v2, r3, v3, r4, v4, status(co),
+               s1, sv, sc, sce, status(s),
+               b1, be, before_close, bc, bce, b2, be2, log
+        ''', 'true\t5\ttrue\t20\ttrue\t10\tfalse\tcannot resume dead coroutine\tdead\t'
+             'true\tpause\ttrue\tnil\tdead\tfalse\tfailure\ts:nil;\tfalse\tfailure\tfalse\t'
+             'cannot resume dead coroutine\ts:nil;b:failure;a:failure;')
+
+    def test_coroutine_wrap_closes_on_error(self):
+        self.expect('''
+            const {:wrap, :yield} = require("std.coroutine")
+            local log = ""
+            const mt = {__close: fn(obj, err)
+                log ..= obj.name .. ":" .. tostring(err) .. ";"
+            end}
+            const res = fn(name) => setmetatable({:name}, mt) end
+            const w = wrap(fn()
+                const close a = res("a")
+                const close b = res("b")
+                yield("started")
+                error("wrapped")
+            end)
+            local ok1, v1 = pcall(w)
+            local ok2, err2 = pcall(w)
+            local ok3 = pcall(w)
+            => ok1, v1, ok2, type(err2), ok3, log
+        ''', 'true\tstarted\tfalse\tstring\tfalse\tb:wrapped;a:wrapped;')
+
+    def test_reverse_closure_on_exits(self):
+        self.expect('''
+            local log = ""
+            const mt = {__close: fn(obj, err)
+                log ..= obj.name .. ":" .. tostring(err) .. ";"
+            end}
+            const res = fn(name) => setmetatable({:name}, mt) end
+            const normal = fn()
+                const close a = res("a")
+                const close b = res("b")
+                do
+                    const close c = res("c")
+                end
+                const close d = res("d")
+                => "normal"
+            end
+            const early = fn()
+                const close a = res("a")
+                do
+                    const close b = res("b")
+                    return "early"
+                end
+            end
+            @outer: for i = 0, 2 do
+                const close x = res("x" .. tostring(i))
+                if i == 0 then continue @outer end
+                do
+                    const close y = res("y" .. tostring(i))
+                    if i == 1 then break @outer end
+                end
+            end
+            const ok, err = pcall(fn()
+                const close a = res("a")
+                do
+                    const close b = res("b")
+                    error("bad")
+                end
+            end)
+            => normal(), early(), ok, err, log
+        ''', 'normal\tearly\tfalse\tbad\t'
+             'x0:nil;y1:nil;x1:nil;b:bad;a:bad;c:nil;d:nil;b:nil;a:nil;b:nil;a:nil;')
 
 
 if __name__ == '__main__':

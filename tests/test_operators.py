@@ -1,21 +1,10 @@
 """Black-box operator cases. No Lua installation or interpreter internals needed."""
-from pathlib import Path
-import subprocess
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness import ZuaCase
 
 
-class Operators(unittest.TestCase):
-    def run_zua(self, source, *options):
-        return subprocess.run([ROOT / 'zua', *options, '-e', source], cwd=ROOT,
-                              text=True, capture_output=True, timeout=5)
-
-    def expect(self, source, expected, *options):
-        result = self.run_zua(source, *options)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, expected + ('\n' if expected else ''))
-
+class Operators(ZuaCase):
     def test_unary_metamethod_operands(self):
         code = '''
             const mt = {
@@ -39,6 +28,7 @@ class Operators(unittest.TestCase):
             => a < b, a <= b, a > b, a >= b, a == b,
                c < d, c <= d, c == d, "2" == 2
         ''', 'true\ttrue\ttrue\ttrue\ttrue\tfalse\tfalse\tfalse\tfalse')
+
     def test_not_equal(self):
         self.expect('''
             local calls = 0
@@ -58,6 +48,7 @@ class Operators(unittest.TestCase):
             const r5, r6 = b({}) and "truthy", b(false) or b(false)
             => r1, r2, r3, r4, r5, r6, n
         ''', 'false\t0\ttext\tok\ttruthy\tfalse\t8')
+
     def test_updates_and_computed_key(self):
         self.expect('''
             local events, bases, reads, writes, last = "", 0, 0, 0, nil
@@ -77,6 +68,7 @@ class Operators(unittest.TestCase):
             local q = 10 q /= 4
             => events, bases, reads, writes, last, n, s, q
         ''', 'bkrvw\t1\t1\t1\ta=15\t30\tabcd\t2.5')
+
     def test_call_named_forwarding(self):
         self.expect('''
             const o = setmetatable({tag: "T"}, {
@@ -86,6 +78,7 @@ class Operators(unittest.TestCase):
             const t2, x2, y2, z2, n2 = o(3, y: 4)
             => t1, x1, y1, z1, n1, t2, x2, y2, z2, n2, (pcall(o, self: 1))
         ''', 'T\t2\t5\t9\t0\tT\t3\t4\tnil\t0\tfalse')
+
     def test_no_primitive_metatables(self):
         self.expect('''
             => pcall(setmetatable, 1, {}), pcall(setmetatable, "x", {}),

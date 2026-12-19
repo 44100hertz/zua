@@ -1,21 +1,10 @@
 """Black-box cases. No Lua installation or access to interpreter internals needed."""
-from pathlib import Path
-import subprocess
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from harness import ROOT, ZuaCase
 
 
-class Zua(unittest.TestCase):
-    def run_zua(self, source, *options):
-        return subprocess.run([ROOT / 'zua', *options, '-e', source], cwd=ROOT,
-                              text=True, capture_output=True, timeout=5)
-
-    def expect(self, source, expected, *options):
-        result = self.run_zua(source, *options)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, expected + ('\n' if expected else ''))
-
+class Zua(ZuaCase):
     def test_readme(self):
         code = (ROOT / 'README.md').read_text().split('## How it could read')[1]
         self.expect(code.split('```lua')[1].split('```')[0], 'first above ten\t1\t13',
