@@ -2,7 +2,7 @@
 
 Zua is a proposed, deliberately incompatible fork of Lua. The aim is to keep a small embeddable language with sparse tables, closures and multiple results, while making dependencies, argument binding and control flow explicit. There are no globals. Code gets capabilities through host-authorized `require` and values passed to it.
 
-**Status:** design only. No Lua release has been selected or imported. See the [language design](DESIGN.md), [grammar](GRAMMAR.md), [standard library notes](LIBRARY.md) and [work plan](TASKS.md). Next is the Lua base audit.
+**Status:** design only. [Lua 5.5.1 is the selected base](LUA-AUDIT.md); no Lua source has been imported. See the [language design](DESIGN.md), [grammar](GRAMMAR.md), [standard library notes](LIBRARY.md) and [work plan](TASKS.md).
 
 ## Initial proposal
 

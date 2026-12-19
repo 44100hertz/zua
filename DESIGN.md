@@ -137,7 +137,7 @@ pair(1, x: 2)               -- error: positional and named binding of x
 
 ## Names, patterns and evaluation
 
-Names resolve lexically. Unresolved reads or writes are compile errors. There is no global environment or `_ENV`. A small fixed set of built-ins, including `require`, are first-class lexical bindings that cannot be rebound. Their spellings are valid field and argument keys. The Lua audit will settle the full set (candidates include `error`, `pcall`, `type`, `tostring` and `setmetatable`). Everything else comes from modules or values passed to the code.
+Names resolve lexically. Unresolved reads or writes are compile errors. There is no global environment or `_ENV`. The six built-ins `require`, `error`, `pcall`, `type`, `tostring` and `setmetatable` are first-class lexical bindings that cannot be rebound. Their spellings are valid field and argument keys. Everything else comes from modules or values passed to the code.
 
 - `local` binds mutable names. `const` forbids rebinding, not mutation of contents. Both require initialization. Initializer expressions see the outer scope; missing results bind `nil` and excess results are dropped.
 - A declaration introduces names, `_` wildcards or patterns. Duplicate names anywhere in one declaration or loop target list are compile errors. Separate declarations may shadow earlier bindings.
@@ -161,10 +161,10 @@ const {_, ...suffix} = {[0]: 1, [4]: 5}    -- suffix is {[3]: 5}
 
 Evaluate subexpressions left to right, subject to short-circuiting, branch selection and lazy defaults. Assignment is a statement. It uses the same patterns with assignable destinations:
 
-1. Evaluate destination bases and keys once, left to right.
+1. Evaluate destination bases and keys once, left to right. Save their values even if a later expression rebinds their names.
 2. Evaluate all right-hand expressions left to right.
 3. Destructure in source order, including ordinary reads and any needed defaults.
-4. Perform the writes. Their relative order is left to the Lua audit. Writes are not transactional; a failing hook need not undo earlier writes.
+4. Write destinations from right to left, reversing the source order of the individual destinations within patterns too. Writes are not transactional; a failing hook need not undo earlier writes.
 
 Reject statically identifiable duplicate destinations, including `x, x = 1, 2` and `{:x, y: x} = t`. No runtime alias check is required for `a[i], a[j] = 1, 2`. Rebinding a constant by any means is a compile error.
 
@@ -204,4 +204,4 @@ The cache is keyed by resolved identity. On a miss, mark the module loading and 
 
 ## Deferred
 
-`match`, pipes, immutable collections and structured error chaining are not part of the current language. Keep the Lua machinery needed for embedding, lexical captures, multiple results and proper tail calls while removing displaced features. The [Lua audit](TASKS.md) comes before implementation.
+`match`, pipes, immutable collections and structured error chaining are not part of the current language. Keep the Lua machinery needed for embedding, lexical captures, multiple results and proper tail calls while removing displaced features. The [Lua base audit](LUA-AUDIT.md) records implementation constraints and the choice of Lua 5.5.1.

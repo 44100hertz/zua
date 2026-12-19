@@ -6,7 +6,7 @@ Notation is EBNF: `{ x }` repeats zero or more times, `[ x ]` is optional, `|` s
 
 ## Lexical structure
 
-Whitespace, including newlines, separates tokens and is otherwise ignored. Comments (`--` to end of line, and `--[[ … ]]` long comments), names, numerals and string literals (quoted, escaped and long-bracket forms) are as in Lua 5.4.
+Whitespace, including newlines, separates tokens and is otherwise ignored. Comments (`--` to end of line, and `--[[ … ]]` long comments), names, numerals and string literals (quoted, escaped and long-bracket forms) are as in Lua 5.5.1. Zua's reserved words and symbols are listed below.
 
 **Reserved words:** `and break const continue do else elseif end false fn for if in local nil not or repeat return then true until while`.
 

@@ -15,7 +15,7 @@ const a, b, c = unpack(t)       -- 1, nil, 3
 return unpack({0, ...t, 4})    -- 0, 1, nil, 3, 4
 ```
 
-Check the span against the VM's result capacity **before** expanding it. Raise an error if it cannot fit, whether sparse or dense. Ordinary sparse copies do not produce a dense result list. The [Lua audit](TASKS.md) will determine the exact limits and whether any argument path also needs a guard against materializing gaps.
+Check the span against the VM's result capacity **before** expanding it. Raise an error if it cannot fit, whether sparse or dense. Ordinary sparse copies do not produce a dense result list. Sparse argument binding does not expand gaps and has no gap-count limit. The [Lua base audit](LUA-AUDIT.md#calls-results-and-embedding) distinguishes fixed result requests from available stack capacity.
 
 ## Regular expressions
 
