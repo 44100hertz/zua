@@ -47,7 +47,9 @@ return function(source, fail)
             i = c == '[' and long(i) or quoted(c)
             local decode = load('return ' .. string.sub(source, start, i-1), '=literal', 't', {})
             if not decode then fail(line, 'invalid string literal') end
-            kind, value = 'literal', string.format('%q', decode())
+            -- Keep each emitted expression on one line for source mapping.
+            kind = 'literal'
+            value = string.gsub(string.format('%q', decode()), '\\\n', '\\n')
         elseif string.match(c, '[%a_]') then
             value = string.match(source, '^[%w_]+', i)
             kind = words[value] and value or 'name'

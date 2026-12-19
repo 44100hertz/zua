@@ -72,16 +72,24 @@ local function compile(file, source)
     return chunk
 end
 local function report(message)
+    message = string.gsub(tostring(message), '^zua:%d+: ', '')
+    -- Don't expose temporary register names from generated Lua diagnostics.
+    message = string.gsub(message, " %(local 'v%d+'%)", '')
     for level = 2, 100 do
         local info = debug.getinfo(level, 'Sl')
         if not info then break end
         local map = maps[info.source]
         if map then
-            return string.format('%s:%d: %s', string.sub(info.source, 2), map[info.currentline] or 1,
-                string.gsub(tostring(message), '^.-:%d+: ', ''))
+            local file = string.sub(info.source, 2)
+            local prefix = info.short_src .. ':'
+            if string.sub(message, 1, #prefix) == prefix then
+                message = string.gsub(string.sub(message, #prefix+1), '^%d+: ', '')
+            end
+            return string.format('%s:%d: %s', file, map[info.currentline] or 1, message)
         end
     end
-    return message
+    -- Proper tail calls may already have replaced the last source frame.
+    return path .. ': ' .. message
 end
 local chunk = compile(path, text or read(path))
 if not check then
