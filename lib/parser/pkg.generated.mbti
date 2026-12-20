@@ -1,0 +1,18 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/parser"
+
+import {
+  "zua/lib/ast",
+  "zua/lib/token",
+}
+
+// Values
+pub fn parse(Array[@token.Token]) -> @ast.Block raise @ast.ParseError
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

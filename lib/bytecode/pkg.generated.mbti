@@ -1,0 +1,121 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/bytecode"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const BUILTIN_ERROR : Int32 = 1
+
+pub const BUILTIN_PCALL : Int32 = 4
+
+pub const BUILTIN_REQUIRE : Int32 = 0
+
+pub const BUILTIN_SETMETATABLE : Int32 = 5
+
+pub const BUILTIN_TOSTRING : Int32 = 3
+
+pub const BUILTIN_TYPE : Int32 = 2
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror CompileError {
+  CompileError(Int32, String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ConstVal {
+  Nil
+  Bool(Bool)
+  Int(Int64)
+  Float(Double)
+  Str(Bytes)
+  KeyList(Array[Bytes])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Op {
+  LoadNil(Int32, Int32)
+  LoadBool(Int32, Bool)
+  LoadConst(Int32, Int32)
+  LoadBuiltin(Int32, Int32)
+  Move(Int32, Int32)
+  GetUpval(Int32, Int32)
+  SetUpval(Int32, Int32)
+  Closure(Int32, Int32)
+  CloseUpvals(Int32)
+  MarkClose(Int32)
+  CloseTo(Int32)
+  NewTable(Int32)
+  GetTable(Int32, Int32, Int32)
+  SetTable(Int32, Int32, Int32)
+  RawSet(Int32, Int32, Int32)
+  TablePush(Int32, Int32, Int32)
+  TableSpread(Int32, Int32, Int32)
+  TableAppendMulti(Int32, Int32, Int32)
+  TableRest(Int32, Int32, Int32, Int32)
+  Add(Int32, Int32, Int32)
+  Sub(Int32, Int32, Int32)
+  Mul(Int32, Int32, Int32)
+  Div(Int32, Int32, Int32)
+  IDiv(Int32, Int32, Int32)
+  Mod(Int32, Int32, Int32)
+  Pow(Int32, Int32, Int32)
+  Concat(Int32, Int32, Int32)
+  BAnd(Int32, Int32, Int32)
+  BOr(Int32, Int32, Int32)
+  BXor(Int32, Int32, Int32)
+  Shl(Int32, Int32, Int32)
+  Shr(Int32, Int32, Int32)
+  Neg(Int32, Int32)
+  BNot(Int32, Int32)
+  Not(Int32, Int32)
+  Len(Int32, Int32)
+  Eq(Int32, Int32, Int32)
+  Ne(Int32, Int32, Int32)
+  Lt(Int32, Int32, Int32)
+  Le(Int32, Int32, Int32)
+  Gt(Int32, Int32, Int32)
+  Ge(Int32, Int32, Int32)
+  Jump(Int32)
+  JumpIfFalse(Int32, Int32)
+  JumpIfTrue(Int32, Int32)
+  JumpIfNotNil(Int32, Int32)
+  JumpIfNil(Int32, Int32)
+  ForPrep(Int32, Int32)
+  ForLoop(Int32, Int32)
+  Call(Int32, Int32, Bool, Int32, Int32)
+  TailCall(Int32, Int32, Bool)
+  CallNamed(Int32, Int32, Int32, Int32)
+  TailCallNamed(Int32, Int32)
+  Return(Int32, Int32, Bool)
+  SetMulti(Int32, Int32, Bool)
+  UnpackMulti(Int32, Int32, Int32)
+}
+
+#derive(@debug.Debug)
+pub(all) struct Proto {
+  source : String
+  line_defined : Int32
+  param_names : Array[Bytes]
+  has_rest : Bool
+  max_regs : Int32
+  code : Array[Op]
+  lines : Array[Int32]
+  consts : Array[ConstVal]
+  protos : Array[Proto]
+  upvals : Array[UpvalDesc]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UpvalDesc {
+  in_stack : Bool
+  index : Int32
+  name : String
+}
+
+// Type aliases
+
+// Traits

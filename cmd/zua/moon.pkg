@@ -1,0 +1,15 @@
+import {
+  "zua/lib/zua" @engine,
+  "zua/lib/vm",
+  "moonbitlang/core/env",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/ref",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "io.c" ],
+)

@@ -1,0 +1,190 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/ast"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ParseError {
+  ParseError(Int32, String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  IDiv
+  Mod
+  Pow
+  Concat
+  BAnd
+  BOr
+  BXor
+  Shl
+  Shr
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+  And
+  Or
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Block {
+  stmts : Array[Stmt]
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Control {
+  If(Array[IfBranch], Block?, Int32)
+  Do(String?, Block, Int32)
+  While(String?, Expr, Block, Int32)
+  Repeat(String?, Block, Expr, Int32)
+  ForNum(String?, Ident, Expr, Expr, Expr?, Block, Int32)
+  ForIn(String?, Array[Target], Expr, Block, Int32)
+}
+pub fn Control::line(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeclKind {
+  Local
+  Const
+  ConstRec
+  ConstClose
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Expr {
+  Nil(Int32)
+  Bool(Bool, Int32)
+  Int(Int64, Int32)
+  Float(Double, Int32)
+  Str(Bytes, Int32)
+  Name(Ident)
+  Paren(Expr, Int32)
+  Fn(FnLit)
+  Table(Array[Field], Int32)
+  Index(Expr, Expr, Int32)
+  Call(Expr, Array[Field], Int32)
+  Unary(UnOp, Expr, Int32)
+  Binary(BinOp, Expr, Expr, Int32)
+  Control(Control)
+}
+pub fn Expr::line(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Field {
+  Positional(Expr, Int32)
+  Named(String, Expr, Int32)
+  Computed(Expr, Expr, Int32)
+  Spread(Expr, Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FnLit {
+  params : Array[Param]
+  rest : Ident?
+  body : Block
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Ident {
+  name : String
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct IfBranch {
+  cond : Expr
+  body : Block
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Param {
+  name : Ident
+  default : Expr?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PatField {
+  key : PatKey
+  target : Target
+  default : Expr?
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PatKey {
+  Pos(Int32)
+  Named(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Pattern {
+  fields : Array[PatField]
+  rest : Target?
+  pos_count : Int32
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Stmt {
+  Decl(DeclKind, Array[Target], Array[Expr], Int32)
+  Assign(Array[Target], Array[Expr], Int32)
+  Update(Target, UpdateOp, Expr, Int32)
+  Call(Expr, Array[Field], Int32)
+  Control(Control)
+  Return(Array[Expr], Int32)
+  Yield(Array[Expr], Int32)
+  Break(String?, Array[Expr], Int32)
+  Continue(String?, Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Target {
+  Name(Ident)
+  Index(Expr, Expr, Int32)
+  Pattern(Pattern)
+}
+pub fn Target::line(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UnOp {
+  Neg
+  BNot
+  Not
+  Len
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UpdateOp {
+  Add
+  Sub
+  Mul
+  Div
+  IDiv
+  Mod
+  Pow
+  Concat
+  BAnd
+  BOr
+  Shl
+  Shr
+}
+
+// Type aliases
+
+// Traits

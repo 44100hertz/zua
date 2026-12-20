@@ -1,30 +1,36 @@
-CC ?= cc
-CFLAGS ?= -O2 -Wall -Wextra
-LUA = vendor/lua/src
-CPPFLAGS += -I$(LUA) -Ibuild -DLUA_NOCVTN2S -DLUA_NOCVTS2N
-SOURCES = $(filter-out $(addprefix $(LUA)/,lua.c luac.c linit.c loadlib.c loslib.c lutf8lib.c),$(wildcard $(LUA)/*.c))
-OBJECTS = $(patsubst $(LUA)/%.c,build/%.o,$(SOURCES)) build/main.o
+MOON ?= $(shell command -v moon 2>/dev/null || ls -d /nix/store/*-moonbit-v*/bin/moon 2>/dev/null | head -n 1)
 
-zua: $(OBJECTS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ -lm
+.PHONY: all zua wasm zua.wasm js test check fmt clean
 
-build:
-	mkdir -p $@
+all: zua
 
-build/%.o: $(LUA)/%.c | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -c $< -o $@
+zua:
+	$(MOON) build cmd/zua --target native --release --strip
+	cp _build/native/release/build/cmd/zua/zua.exe $@
 
-build/frontend.h: tools/embed.py $(wildcard src/*.lua) | build
-	python3 tools/embed.py > $@
+wasm: zua.wasm
 
-build/main.o: src/main.c build/frontend.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -c $< -o $@
+zua.wasm:
+	$(MOON) build cmd/zua_wasm --target wasm-gc --release
+	cp _build/wasm-gc/release/build/cmd/zua_wasm/zua_wasm.wasm $@
 
--include $(OBJECTS:.o=.d)
+js:
+	$(MOON) build cmd/zua_wasm --target js --release
 
-.PHONY: test clean
+check:
+	$(MOON) check --target native --deny-warn
+	$(MOON) check --target wasm-gc --deny-warn
+	$(MOON) check --target js --deny-warn
+
 test: zua
+	$(MOON) test --target native
+	$(MOON) test --target wasm-gc
+	$(MOON) test --target js
 	python3 -m unittest discover -s tests -v
 
+fmt:
+	$(MOON) info
+	$(MOON) fmt
+
 clean:
-	rm -rf build zua
+	rm -rf _build zua zua.wasm

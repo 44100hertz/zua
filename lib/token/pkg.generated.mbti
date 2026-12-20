@@ -1,0 +1,103 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/token"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror LexError {
+  LexError(Int32, String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Token {
+  kind : TokenKind
+  line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokenKind {
+  Name(String)
+  Int(Int64)
+  Float(Double)
+  Str(Bytes)
+  And
+  Break
+  Const
+  Continue
+  Do
+  Else
+  ElseIf
+  End
+  False
+  Fn
+  For
+  If
+  In
+  Local
+  Nil
+  Not
+  Or
+  Repeat
+  Return
+  Then
+  True
+  Until
+  While
+  DotDotDot
+  DotDotEq
+  SlashSlashEq
+  LtLtEq
+  GtGtEq
+  FatArrow
+  EqEq
+  BangEq
+  LtEq
+  GtEq
+  LtLt
+  GtGt
+  SlashSlash
+  DotDot
+  PlusEq
+  MinusEq
+  StarEq
+  SlashEq
+  PercentEq
+  CaretEq
+  AmpEq
+  PipeEq
+  Plus
+  Minus
+  Star
+  Slash
+  Percent
+  Caret
+  Hash
+  Amp
+  Tilde
+  Pipe
+  Lt
+  Gt
+  Assign
+  LParen
+  RParen
+  LBrace
+  RBrace
+  LBracket
+  RBracket
+  Semi
+  Colon
+  Comma
+  Dot
+  At
+  Eof
+}
+
+// Type aliases
+
+// Traits

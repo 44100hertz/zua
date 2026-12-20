@@ -1,0 +1,8 @@
+import {
+  "zua/lib/bytecode",
+  "moonbitlang/core/math",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/int64",
+  "moonbitlang/core/double",
+  "moonbitlang/core/buffer",
+}

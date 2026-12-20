@@ -172,7 +172,7 @@ Compound assignments (`+=`, `-=`, `*=`, `/=`, `//=`, `%=`, `^=`, `..=`, `&=`, `|
 
 Outgoing values are computed before resources close. Resources close in reverse declaration order on normal exit, `continue`, `break`, `return`, and error unwinding. In `repeat`, resources declared in the body remain open during the `until` test.
 
-`__close(resource, err)` receives the resource and the pending error (or `nil`). If a `__close` hook raises an error, it replaces the pending error while remaining resources still close. Coroutine suspension and closing follow [Lua 5.5's rules](https://www.lua.org/manual/5.5/manual.html#3.3.8): yielding suspends open scopes, an error from `coroutine.resume` leaves the coroutine stack intact until `coroutine.close` unwinds it, and `coroutine.wrap` closes on error.
+`__close(resource, err)` receives the resource and the pending error (or `nil`). If a `__close` hook raises an error, it replaces the pending error while remaining resources still close. Coroutine suspension and closing follow [Lua 5.5's rules](https://www.lua.org/manual/5.5/manual.html#3.3.8): yielding suspends open scopes, an error from `coroutine.resume` leaves the coroutine stack intact until `coroutine.close` unwinds it, and `coroutine.wrap` closes on error. Yielding works across Zua function calls, `pcall`, and `__call` metamethods; attempting to yield across synchronous operator/access/cleanup metamethods (`__add`, `__index`, `__newindex`, `__close`, etc.) or `require` raises a runtime error.
 
 ## Modules
 

@@ -1,3 +1,4 @@
-/build/
+/_build/
 /zua
+/zua.wasm
 __pycache__/

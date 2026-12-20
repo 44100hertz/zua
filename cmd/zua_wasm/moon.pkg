@@ -1,0 +1,6 @@
+import {
+  "zua/lib/zua",
+  "zua/lib/vm",
+}
+
+pkgtype(kind: "executable")

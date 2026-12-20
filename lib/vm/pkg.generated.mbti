@@ -1,0 +1,223 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/vm"
+
+import {
+  "zua/lib/bytecode",
+}
+
+// Values
+pub const MAX_UNPACK : Int64 = 1048576
+
+pub fn bind_args(VM, Array[Bytes], Bool, Array[Value], ZTable?) -> (Array[Value], ZTable?) raise ZuaErr
+
+pub fn bytes_to_string_lossy(Bytes) -> String
+
+pub fn eq_int_float(Int64, Double) -> Bool
+
+pub fn err_str(String) -> ZuaErr
+
+pub fn float_to_int64_exact(Double) -> Int64?
+
+pub fn format_value(Value) -> String
+
+pub fn get_metamethod(Value, String) -> Value
+
+pub fn is_truthy(Value) -> Bool
+
+pub fn lt_float_int(Double, Int64) -> Bool
+
+pub fn lt_int_float(Int64, Double) -> Bool
+
+pub fn num_le(Value, Value) -> Bool
+
+pub fn num_lt(Value, Value) -> Bool
+
+pub fn to_bitwise_int(Value) -> Int64?
+
+pub fn trim_nils(Array[Value]) -> Array[Value]
+
+pub fn type_name(Value) -> String
+
+pub fn value_to_key(Value) -> TableKey?
+
+// Errors
+pub(all) suberror ZuaErr {
+  ZuaErr(Value)
+}
+
+// Types and methods
+pub(all) struct CallFrame {
+  closure : ZClosure?
+  mut pc : Int32
+  base : Int32
+  ret_base : Int32
+  nresults : Int32
+  is_pcall : Bool
+  is_root : Bool
+  tbc_slots : Array[Int32]
+  max_top : Int32
+}
+
+pub(all) struct Host {
+  print_line : (String) -> Unit
+  resolve_module : (String) -> ModuleTarget
+  compile_source : (String, String) -> @bytecode.Proto raise ZuaErr
+}
+
+pub(all) enum ModuleTarget {
+  Authorized(String, () -> String raise ZuaErr)
+  Std(String)
+  Denied(String)
+}
+
+pub(all) enum ResumeResult {
+  Finished(Array[Value])
+  Yielded(Array[Value])
+  Errored(Value)
+}
+
+#derive(Eq, Hash)
+pub(all) enum TableKey {
+  Int(Int64)
+  Float(Double)
+  Bool(Bool)
+  Str(Bytes)
+  Table(Int64)
+  Closure(Int64)
+  NativeFn(Int64)
+  Thread(Int64)
+}
+
+pub(all) enum ThreadStatus {
+  Suspended
+  Running
+  Normal
+  Dead
+}
+
+pub(all) struct Upval {
+  mut state : UpvalState
+}
+
+pub(all) enum UpvalState {
+  Open(ZThread, Int32)
+  Closed(Value)
+}
+
+pub struct VM {
+  host : Host
+  mut next_id : Int64
+  main_thread : ZThread
+  mut current_thread : ZThread
+  mut non_yieldable : Int32
+  mut is_yielding : Bool
+  mut yield_values : Array[Value]
+  mut require_fn : Value
+  mut error_fn : Value
+  mut type_fn : Value
+  mut tostring_fn : Value
+  mut pcall_id : Int64
+  mut pcall_fn : Value
+  mut setmetatable_fn : Value
+  std_libs : Map[String, ZTable]
+  module_cache : Map[String, Array[Value]]
+  loading : Map[String, Bool]
+  mut last_err_source : String
+  mut last_err_line : Int32
+}
+pub fn VM::call_close_metamethod(Self, Value, Value) -> Unit raise ZuaErr
+pub fn VM::call_sync(Self, Value, Array[Value], ZTable?) -> Array[Value] raise ZuaErr
+pub fn VM::close_thread(Self, ZThread) -> Value? raise ZuaErr
+pub fn VM::do_require(Self, Value) -> Array[Value] raise ZuaErr
+pub fn VM::fresh_id(Self) -> Int64
+pub fn VM::get_table(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::new(Host) -> Self
+pub fn VM::new_table(Self) -> ZTable
+pub fn VM::op_add(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_band(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_bnot(Self, Value) -> Value raise ZuaErr
+pub fn VM::op_bor(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_bxor(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_concat(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_div(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_idiv(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_len(Self, Value) -> Value raise ZuaErr
+pub fn VM::op_mod(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_mul(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_neg(Self, Value) -> Value raise ZuaErr
+pub fn VM::op_pow(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_shl(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_shr(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::op_sub(Self, Value, Value) -> Value raise ZuaErr
+pub fn VM::resume_thread(Self, ZThread, Array[Value]) -> Result[Array[Value], Value]
+pub fn VM::run_proto(Self, @bytecode.Proto) -> Result[Array[Value], String]
+pub fn VM::set_table(Self, Value, Value, Value) -> Unit raise ZuaErr
+pub fn VM::val_eq(Self, Value, Value) -> Bool raise ZuaErr
+pub fn VM::val_le(Self, Value, Value) -> Bool raise ZuaErr
+pub fn VM::val_lt(Self, Value, Value) -> Bool raise ZuaErr
+
+pub(all) enum Value {
+  Nil
+  Bool(Bool)
+  Int(Int64)
+  Float(Double)
+  Str(Bytes)
+  Table(ZTable)
+  Closure(ZClosure)
+  NativeFn(ZNativeFn)
+  Thread(ZThread)
+}
+
+pub(all) struct ZClosure {
+  id : Int64
+  proto : @bytecode.Proto
+  upvals : Array[Upval]
+  require_fn : Value
+}
+
+pub(all) struct ZNativeFn {
+  id : Int64
+  name : String
+  param_names : Array[Bytes]
+  has_rest : Bool
+  func : (VM, Array[Value], ZTable?) -> Array[Value] raise ZuaErr
+}
+
+pub(all) struct ZTable {
+  id : Int64
+  mut metatable : ZTable?
+  arr : Array[Value]
+  hash : Map[TableKey, Value]
+  ref_keys : Map[TableKey, Value]
+  mut has_max_pos : Bool
+  mut max_pos_key : Int64
+  mut span_dirty : Bool
+}
+pub fn ZTable::new(Int64) -> Self
+pub fn ZTable::raw_entries(Self) -> Array[(Value, Value)]
+pub fn ZTable::raw_get(Self, Value) -> Value
+pub fn ZTable::raw_get_str(Self, String) -> Value
+pub fn ZTable::raw_set(Self, Value, Value) -> Unit raise ZuaErr
+pub fn ZTable::raw_set_str(Self, String, Value) -> Unit raise ZuaErr
+pub fn ZTable::raw_span(Self) -> Int64 raise ZuaErr
+
+pub(all) struct ZThread {
+  id : Int64
+  mut status : ThreadStatus
+  stack : Array[Value]
+  frames : Array[CallFrame]
+  open_upvals : Array[Upval]
+  mut multi_top : Int32
+  mut pending_err : Value?
+  mut init_fn : Value?
+  mut yield_ret_base : Int32
+  mut yield_nresults : Int32
+  mut yield_wrap_pcall : Bool
+  mut yield_is_root : Bool
+}
+pub fn ZThread::ensure_stack(Self, Int32) -> Unit
+pub fn ZThread::new(Int64, Value?) -> Self
+
+// Type aliases
+
+// Traits
