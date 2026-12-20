@@ -47,7 +47,7 @@ let usage : String =
   #|  -e SOURCE     execute a snippet
   #|  --check       compile without executing
   #|  --module      grant the program and its imports access to a named Zua file
-  #|Non-empty top-level results are printed, separated by tabs.
+  #|A non-nil top-level result is printed.
 
 ///|
 fn fail_usage() -> Unit {
@@ -75,10 +75,7 @@ fn split_module_arg(s : String) -> (String, String)? {
 
 ///|
 fn is_std_module(name : String) -> Bool {
-  name == "std.io" ||
-  name == "std.table" ||
-  name == "std.math" ||
-  name == "std.coroutine"
+  name == "std.io" || name == "std.math" || name == "std.coroutine"
 }
 
 ///|
@@ -177,8 +174,8 @@ fn main {
   }
 
   match @engine.run(file, source, write_stdout_line, resolve) {
-    Ok(values) =>
-      match @engine.format_results(values) {
+    Ok(value) =>
+      match @engine.format_result(value) {
         Some(line) => write_stdout_line(line)
         None => ()
       }

@@ -11,11 +11,11 @@ pub fn check(String, String) -> Result[Unit, String]
 
 pub fn compile(String, String) -> Result[@bytecode.Proto, String]
 
-pub fn format_results(Array[@vm.Value]) -> String?
+pub fn format_result(@vm.Value) -> String?
 
 pub fn make_host((String) -> Unit, (String) -> @vm.ModuleTarget) -> @vm.Host
 
-pub fn run(String, String, (String) -> Unit, (String) -> @vm.ModuleTarget) -> Result[Array[@vm.Value], String]
+pub fn run(String, String, (String) -> Unit, (String) -> @vm.ModuleTarget) -> Result[@vm.Value, String]
 
 // Errors
 

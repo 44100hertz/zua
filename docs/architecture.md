@@ -38,7 +38,7 @@ Where Lua 5.5's C implementation relies on mechanisms that add disproportionate 
    - WasmGC does not expose memory addresses for movable GC objects. Every heap-allocated Zua object (`ZTable`, `ZClosure`, `ZNativeFn`, `ZThread`) carries a monotonic `Int64` `id` used for exact identity equality and `TableKey` hashing.
 3. **Zero-based dense+sparse tables with cached exact `raw_span`**:
    - `ZTable` combines a bounded dense 0-based `Array[Value]` with a sparse `Map[TableKey, Value]` (so keys like `[1000000000]` stay sparse without allocating gigabytes) and caches the highest non-negative integer key (`span_dirty` only rescans when deleting the current max key).
-   - `std.table.unpack` enforces an explicit stack-expansion cap (`MAX_UNPACK = 1_048_576`) before allocating, matching the spec's overflow-protection guarantee.
+   - Spreading tables into positional call arguments enforces an explicit capacity cap (`MAX_SPREAD_ARGS = 1_048_576`) before allocating, matching the overflow-protection guarantee.
 4. **In-memory `Proto` (no binary bytecode dump format yet)**:
    - Bytecode serialization is deferred until the ISA settles after planned features (`match`, pipes, immutable collections) land.
 5. **Deterministic `const close` instead of `__gc` finalizers**:

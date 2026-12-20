@@ -1,5 +1,16 @@
 const {:print} = require("std.io")
 
-const rec x = {:x}
+const res = do
+  const rec fib = fn (count, a=0, b=1)
+    => if 0 >= count then
+      => b
+    else
+      => fib(count-1, b, a+b)
+    end
+  end
+  => {fib(5), fib(10)}
+end
 
-print(x)
+print(res[1])
+
+

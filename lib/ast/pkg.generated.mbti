@@ -52,7 +52,7 @@ pub(all) enum Control {
   While(String?, Expr, Block, Int32)
   Repeat(String?, Block, Expr, Int32)
   ForNum(String?, Ident, Expr, Expr, Expr?, Block, Int32)
-  ForIn(String?, Array[Target], Expr, Block, Int32)
+  ForIn(String?, Target, Expr, Block, Int32)
 }
 pub fn Control::line(Self) -> Int32
 
@@ -142,14 +142,14 @@ pub(all) struct Pattern {
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Stmt {
-  Decl(DeclKind, Array[Target], Array[Expr], Int32)
-  Assign(Array[Target], Array[Expr], Int32)
+  Decl(DeclKind, Target, Expr, Int32)
+  Assign(Target, Expr, Int32)
   Update(Target, UpdateOp, Expr, Int32)
   Call(Expr, Array[Field], Int32)
   Control(Control)
-  Return(Array[Expr], Int32)
-  Yield(Array[Expr], Int32)
-  Break(String?, Array[Expr], Int32)
+  Return(Expr?, Int32)
+  Yield(Expr, Int32)
+  Break(String?, Expr?, Int32)
   Continue(String?, Int32)
 }
 

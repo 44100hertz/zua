@@ -44,6 +44,7 @@ pub(all) enum Op {
 
   // Scope cleanup (`const close` and generic-for handles)
   MarkClose(Int32) // reg: register close handle (nil/false ignored; non-closable errors)
+  MarkIterClose(Int32) // reg: register close handle iff table has `__close` metamethod
   CloseTo(Int32) // from_reg: close TBCs & open upvals >= base + from_reg with err=nil
 
   // Tables
@@ -53,7 +54,6 @@ pub(all) enum Op {
   RawSet(Int32, Int32, Int32) // tbl, key, val (bypasses metamethods)
   TablePush(Int32, Int32, Int32) // tbl, cursor_reg, val_reg: rawset tbl[cursor]=val; cursor+=1
   TableSpread(Int32, Int32, Int32) // tbl, cursor_reg, src_reg: copy raw entries shifted by cursor; cursor+=span(src)
-  TableAppendMulti(Int32, Int32, Int32) // tbl, cursor_reg, first_reg: rawset multi results first_reg..multi_top at cursor++
   TableRest(Int32, Int32, Int32, Int32) // dst, src_reg, pos_count, consumed_const_idx
 
   // Binary operations
@@ -97,14 +97,13 @@ pub(all) enum Op {
   ForPrep(Int32, Int32) // base_reg, exit_pc
   ForLoop(Int32, Int32) // base_reg, body_pc
 
-  // Calls, returns & multiple results
-  Call(Int32, Int32, Bool, Int32, Int32) // func_reg, nfixed, last_is_multi, ret_reg, nresults (-1=MULTRET)
-  TailCall(Int32, Int32, Bool) // func_reg, nfixed, last_is_multi
-  CallNamed(Int32, Int32, Int32, Int32) // func_reg, args_tbl_reg, ret_reg, nresults (-1=MULTRET)
+  // Calls & single-value returns
+  Call(Int32, Int32, Int32) // func_reg, nargs, ret_reg
+  TailCall(Int32, Int32) // func_reg, nargs
+  CallNamed(Int32, Int32, Int32) // func_reg, args_tbl_reg, ret_reg
   TailCallNamed(Int32, Int32) // func_reg, args_tbl_reg
-  Return(Int32, Int32, Bool) // first_reg, nfixed, last_is_multi
-  SetMulti(Int32, Int32, Bool) // first_reg, nfixed, last_is_multi
-  UnpackMulti(Int32, Int32, Int32) // dst_reg, src_multi_reg, count
+  Return(Int32) // val_reg
+  ReturnNil
 }
 
 ///|

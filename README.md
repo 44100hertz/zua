@@ -1,6 +1,6 @@
 # Zua
 
-Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, coroutines, and multiple return values, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, named arguments, and expression-oriented control flow.
+Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow.
 
 ## Example
 
@@ -10,15 +10,15 @@ const {:samples, :emit} = require("app")
 const firstAbove = fn(xs, limit = 0)
     local i = 0
     while i < #xs do
-        if xs[i] > limit then return i, xs[i] end
+        if xs[i] > limit then return {i, xs[i]} end
         i += 1
     end
 end
 
-emit(...{firstAbove(samples, limit: 10)}, label: "first above ten")
+emit(...firstAbove(samples, limit: 10), label: "first above ten")
 ```
 
-With `app` providing `samples = {4, 13, 21}`, `{firstAbove(...)}` captures both return values and `...` spreads them positionally alongside the named argument `label`.
+With `app` providing `samples = {4, 13, 21}`, `firstAbove(...)` returns `{1, 13}` and `...` spreads its positional entries alongside the named argument `label`.
 
 ## Building and running
 
@@ -27,14 +27,14 @@ Requires [MoonBit](https://www.moonbitlang.com/) (`moon`), Make, and Python 3 (f
 ```sh
 make                    # builds native ./zua binary
 make wasm               # builds WasmGC ./zua.wasm artifact
-./zua -e 'const xs = {4, 13, 21} => xs[0], #xs'
+./zua -e 'const xs = {4, 13, 21} => xs[0]'
 ./zua examples/find.zua
 make test               # runs MoonBit tests (native, wasm-gc, js) + CLI suite
 ```
 
 CLI options:
 
-- `./zua file.zua` runs a file and prints any top-level results, tab-separated.
+- `./zua file.zua` runs a file and prints a non-nil top-level result.
 - `./zua -` reads source from stdin; `./zua -e CODE` evaluates a snippet.
 - `./zua --check file.zua` compiles without executing.
 - `./zua --module NAME=FILE` authorizes a module for the invocation (for example, `./zua --module app=tests/app.zua main.zua`). The CLI never searches the filesystem for module names.

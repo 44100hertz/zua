@@ -13,20 +13,10 @@ fn builtin_id(name : String) -> Int32? {
 }
 
 ///|
-/// True if an expression expands to multiple results in trailing position.
-/// Note: `Expr::Paren` forces a single result and is intentionally excluded.
-fn is_multi_expr(e : @ast.Expr) -> Bool {
-  match e {
-    Call(_, _, _) | Control(_) => true
-    _ => false
-  }
-}
-
-///|
 /// Destination context for compiling expressions and blocks.
+#derive(Eq)
 priv enum Sink {
   Return
-  Multi(Int32, Int32) // dst_reg, owner_scope_idx (first scope belonging to this control construct)
   Single(Int32) // dst_reg
   Discard
 }
@@ -37,7 +27,6 @@ priv enum Sink {
 priv enum ExitKind {
   Normal
   Yielded
-  YieldedClosed // ended with => and already emitted CloseTo early for Multi overlap
   Jumped
 }
 
@@ -271,20 +260,6 @@ fn FnState::needs_close_down_to(self : FnState, min_scope_idx : Int32) -> Bool {
     }
   }
   false
-}
-
-///|
-fn FnState::min_close_base_from(
-  self : FnState,
-  min_scope_idx : Int32,
-) -> Int32? {
-  let start = if min_scope_idx < 0 { 0 } else { min_scope_idx }
-  for i = start; i < self.scopes.length(); i = i + 1 {
-    if self.scopes[i].has_close || self.scopes[i].has_upval {
-      return Some(self.scopes[i].base_reg)
-    }
-  }
-  None
 }
 
 ///|
@@ -627,17 +602,10 @@ fn FnState::build_table(
       }
       Positional(e, line) => {
         self.line = line
-        if i == n - 1 && is_multi_expr(e) {
-          let tmp = self.alloc_reg()
-          self.compile_multi(e, tmp)
-          let _ = self.emit(TableAppendMulti(dst, cursor, tmp))
-          self.free_to(tmp)
-        } else {
-          let v_reg = self.alloc_reg()
-          self.compile_expr_into(e, v_reg)
-          let _ = self.emit(TablePush(dst, cursor, v_reg))
-          self.free_to(v_reg)
-        }
+        let v_reg = self.alloc_reg()
+        self.compile_expr_into(e, v_reg)
+        let _ = self.emit(TablePush(dst, cursor, v_reg))
+        self.free_to(v_reg)
       }
     }
   }
@@ -709,7 +677,7 @@ fn FnState::compile_fn(
   }
   let _ = child.compile_block(fn_lit.body, Return)
   child.pop_scope(false)
-  let _ = child.emit(Return(0, 0, false))
+  let _ = child.emit(ReturnNil)
   let idx = self.protos.length()
   self.protos.push(child.to_proto())
   idx
@@ -748,17 +716,14 @@ fn FnState::compile_call(
     } else {
       match sink {
         Return => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg, -1))
-          let _ = self.emit(Return(func_reg, 0, true))
-        }
-        Multi(dst, _) => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, dst, -1))
+          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg))
+          let _ = self.emit(Return(func_reg))
         }
         Single(dst) => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, dst, 1))
+          let _ = self.emit(CallNamed(func_reg, args_reg, dst))
         }
         Discard => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg, 0))
+          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg))
         }
       }
     }
@@ -767,8 +732,6 @@ fn FnState::compile_call(
   }
   // Pure positional call: arguments occupy contiguous slots func_reg+1..
   let nargs = fields.length()
-  let mut nfixed = nargs
-  let mut last_is_multi = false
   if nargs > 0 {
     let _ = self.alloc_regs(nargs)
     for i = 0; i < nargs; i = i + 1 {
@@ -776,32 +739,23 @@ fn FnState::compile_call(
         Positional(e, _) => e
         _ => abort("unreachable: checked !has_named")
       }
-      if i == nargs - 1 && is_multi_expr(arg_expr) {
-        self.compile_multi(arg_expr, func_reg + 1 + i)
-        nfixed = nargs - 1
-        last_is_multi = true
-      } else {
-        self.compile_expr_into(arg_expr, func_reg + 1 + i)
-      }
+      self.compile_expr_into(arg_expr, func_reg + 1 + i)
     }
   }
   self.line = line
   if do_tail {
-    let _ = self.emit(TailCall(func_reg, nfixed, last_is_multi))
+    let _ = self.emit(TailCall(func_reg, nargs))
   } else {
     match sink {
       Return => {
-        let _ = self.emit(Call(func_reg, nfixed, last_is_multi, func_reg, -1))
-        let _ = self.emit(Return(func_reg, 0, true))
-      }
-      Multi(dst, _) => {
-        let _ = self.emit(Call(func_reg, nfixed, last_is_multi, dst, -1))
+        let _ = self.emit(Call(func_reg, nargs, func_reg))
+        let _ = self.emit(Return(func_reg))
       }
       Single(dst) => {
-        let _ = self.emit(Call(func_reg, nfixed, last_is_multi, dst, 1))
+        let _ = self.emit(Call(func_reg, nargs, dst))
       }
       Discard => {
-        let _ = self.emit(Call(func_reg, nfixed, last_is_multi, func_reg, 0))
+        let _ = self.emit(Call(func_reg, nargs, func_reg))
       }
     }
   }
@@ -895,32 +849,6 @@ fn FnState::compile_expr_into(
 }
 
 ///|
-/// Compile an expression with `Sink::Multi(dst, owner_scope_idx)`.
-fn FnState::compile_multi(
-  self : FnState,
-  expr : @ast.Expr,
-  dst : Int32,
-) -> Unit raise @bytecode.CompileError {
-  self.line = expr.line()
-  match expr {
-    Call(callee, fields, line) =>
-      self.compile_call(
-        callee,
-        fields,
-        line,
-        Multi(dst, self.scopes.length()),
-        false,
-      )
-    Control(ctrl) =>
-      self.compile_control(ctrl, Multi(dst, self.scopes.length()))
-    _ => {
-      self.compile_expr_into(expr, dst)
-      let _ = self.emit(SetMulti(dst, 1, false))
-    }
-  }
-}
-
-///|
 /// Compile an expression discarding its result (still executing side effects).
 fn FnState::compile_expr_discard(
   self : FnState,
@@ -942,235 +870,88 @@ fn FnState::compile_expr_discard(
 }
 
 ///|
-/// Emit an expression list into `sink`.
-/// For `Multi(dst, owner_idx)`, returns `true` if `CloseTo` was already emitted
-/// early to avoid clobbering a live close/upval slot overlapping `dst..dst+n-1`.
+/// Emit an optional single expression into `sink`.
 fn FnState::emit_send(
   self : FnState,
   sink : Sink,
-  list : Array[@ast.Expr],
-  close_scope_idx : Int32?,
-) -> Bool raise @bytecode.CompileError {
-  let n = list.length()
+  expr_opt : @ast.Expr?,
+) -> Unit raise @bytecode.CompileError {
   match sink {
-    Return => {
-      if n == 0 {
-        let _ = self.emit(Return(0, 0, false))
-        return true
-      }
-      if n == 1 {
-        match list[0] {
-          Control(ctrl) => {
-            self.compile_control(ctrl, Return)
-            return true
-          }
-          Call(callee, fields, line) => {
-            self.compile_call(callee, fields, line, Return, true)
-            return true
-          }
-          e => {
-            let r = self.alloc_reg()
-            self.compile_expr_into(e, r)
-            let _ = self.emit(Return(r, 1, false))
-            self.free_to(r)
-            return true
-          }
+    Return =>
+      match expr_opt {
+        None => {
+          let _ = self.emit(ReturnNil)
+        }
+        Some(Paren(inner, _)) => self.emit_send(Return, Some(inner))
+        Some(Control(ctrl)) => self.compile_control(ctrl, Return)
+        Some(Call(callee, fields, line)) =>
+          self.compile_call(callee, fields, line, Return, true)
+        Some(e) => {
+          let r = self.alloc_reg()
+          self.compile_expr_into(e, r)
+          let _ = self.emit(Return(r))
+          self.free_to(r)
         }
       }
-      let base = self.alloc_regs(n)
-      for i = 0; i < n - 1; i = i + 1 {
-        self.compile_expr_into(list[i], base + i)
-      }
-      let last = list[n - 1]
-      if is_multi_expr(last) {
-        self.compile_multi(last, base + n - 1)
-        let _ = self.emit(Return(base, n - 1, true))
-      } else {
-        self.compile_expr_into(last, base + n - 1)
-        let _ = self.emit(Return(base, n, false))
-      }
-      self.free_to(base)
-      true
-    }
-    Multi(dst, owner_idx) => {
-      if n == 0 {
-        let _ = self.emit(SetMulti(dst, 0, false))
-        return false
-      }
-      let last = list[n - 1]
-      if n == 1 && is_multi_expr(last) {
-        match last {
-          Control(ctrl) => self.compile_control(ctrl, Multi(dst, owner_idx))
-          Call(callee, fields, line) => {
-            self.compile_call(
-              callee,
-              fields,
-              line,
-              Multi(dst, owner_idx),
-              false,
-            )
-            let _ = self.emit(SetMulti(dst, 0, true))
-          }
-          _ => abort("unreachable")
+    Single(dst) =>
+      match expr_opt {
+        None => {
+          let _ = self.emit(LoadNil(dst, 1))
         }
-        return false
+        Some(e) => self.compile_expr_into(e, dst)
       }
-      if is_multi_expr(last) {
-        // n > 1 and last expands: keep fixed values in temps until last finishes.
-        let tmp = self.alloc_regs(n - 1)
-        for i = 0; i < n - 1; i = i + 1 {
-          self.compile_expr_into(list[i], tmp + i)
-        }
-        match last {
-          Control(ctrl) =>
-            self.compile_control(ctrl, Multi(dst + n - 1, owner_idx))
-          Call(callee, fields, line) =>
-            self.compile_call(
-              callee,
-              fields,
-              line,
-              Multi(dst + n - 1, owner_idx),
-              false,
-            )
-          _ => abort("unreachable")
-        }
-        for i = 0; i < n - 1; i = i + 1 {
-          let _ = self.emit(Move(dst + i, tmp + i))
-        }
-        let _ = self.emit(SetMulti(dst, n - 1, true))
-        self.free_to(tmp)
-        return false
+    Discard =>
+      match expr_opt {
+        None => ()
+        Some(e) => self.compile_expr_discard(e)
       }
-      // Fixed-length multi result: evaluate into fresh temps above live locals/TBCs.
-      let tmp = self.alloc_regs(n)
-      for i = 0; i < n; i = i + 1 {
-        self.compile_expr_into(list[i], tmp + i)
-      }
-      let check_idx = match close_scope_idx {
-        Some(idx) => idx
-        None => owner_idx
-      }
-      let closed_early = match self.min_close_base_from(check_idx) {
-        Some(cb) if cb > dst && dst + n > cb => {
-          let _ = self.emit(CloseTo(cb))
-          true
-        }
-        _ => false
-      }
-      for i = 0; i < n; i = i + 1 {
-        let _ = self.emit(Move(dst + i, tmp + i))
-      }
-      let _ = self.emit(SetMulti(dst, n, false))
-      self.free_to(tmp)
-      closed_early
-    }
-    Single(dst) => {
-      if n == 0 {
-        let _ = self.emit(LoadNil(dst, 1))
-        return false
-      }
-      self.compile_expr_into(list[0], dst)
-      for i = 1; i < n; i = i + 1 {
-        self.compile_expr_discard(list[i])
-      }
-      false
-    }
-    Discard => {
-      for e in list {
-        self.compile_expr_discard(e)
-      }
-      false
-    }
   }
 }
 
 ///|
-/// Emit normal-completion zero-result sentinel for `sink`.
+/// Emit normal-completion `nil` result for `sink`.
 fn FnState::emit_empty_result(self : FnState, sink : Sink) -> Unit {
   match sink {
-    Multi(dst, _) => {
-      let _ = self.emit(SetMulti(dst, 0, false))
-    }
     Single(dst) => {
       let _ = self.emit(LoadNil(dst, 1))
     }
-    Return | Discard => ()
+    Return => {
+      let _ = self.emit(ReturnNil)
+    }
+    Discard => ()
   }
 }
 
 ///|
-/// Validate declaration/for binding targets for duplicates and builtins,
+/// Validate a declaration/for binding target for duplicates and builtins,
 /// returning the list of non-wildcard binding names in L->R order.
 fn FnState::collect_decl_names(
   self : FnState,
-  targets : Array[@ast.Target],
+  target : @ast.Target,
   seen : Map[String, Bool],
   out : Array[String],
 ) -> Unit raise @bytecode.CompileError {
-  for t in targets {
-    match t {
-      Name(id) =>
-        if id.name != "_" {
-          self.check_not_builtin(id.name, id.line)
-          if seen.contains(id.name) {
-            raise @bytecode.CompileError(
-              id.line,
-              "duplicate binding " + id.name,
-            )
-          }
-          seen[id.name] = true
-          out.push(id.name)
+  match target {
+    Name(id) =>
+      if id.name != "_" {
+        self.check_not_builtin(id.name, id.line)
+        if seen.contains(id.name) {
+          raise @bytecode.CompileError(id.line, "duplicate binding " + id.name)
         }
-      Index(_, _, line) =>
-        raise @bytecode.CompileError(line, "invalid binding target")
-      Pattern(pat) => {
-        for f in pat.fields {
-          self.collect_decl_names([f.target], seen, out)
-        }
-        match pat.rest {
-          Some(r) => self.collect_decl_names([r], seen, out)
-          None => ()
-        }
+        seen[id.name] = true
+        out.push(id.name)
+      }
+    Index(_, _, line) =>
+      raise @bytecode.CompileError(line, "invalid binding target")
+    Pattern(pat) => {
+      for f in pat.fields {
+        self.collect_decl_names(f.target, seen, out)
+      }
+      match pat.rest {
+        Some(r) => self.collect_decl_names(r, seen, out)
+        None => ()
       }
     }
-  }
-}
-
-///|
-/// Evaluate an RHS expression list into `nt` contiguous registers starting at `dst_base`.
-/// Extra RHS expressions are evaluated for side effects and discarded.
-fn FnState::eval_rhs_into(
-  self : FnState,
-  values : Array[@ast.Expr],
-  dst_base : Int32,
-  nt : Int32,
-) -> Unit raise @bytecode.CompileError {
-  let nv = values.length()
-  if nv == 0 {
-    if nt > 0 {
-      let _ = self.emit(LoadNil(dst_base, nt))
-    }
-    return
-  }
-  if nt >= nv && is_multi_expr(values[nv - 1]) {
-    for i = 0; i < nv - 1; i = i + 1 {
-      self.compile_expr_into(values[i], dst_base + i)
-    }
-    self.compile_multi(values[nv - 1], dst_base + nv - 1)
-    let _ = self.emit(
-      UnpackMulti(dst_base + nv - 1, dst_base + nv - 1, nt - nv + 1),
-    )
-    return
-  }
-  for i = 0; i < nv; i = i + 1 {
-    if i < nt {
-      self.compile_expr_into(values[i], dst_base + i)
-    } else {
-      self.compile_expr_discard(values[i])
-    }
-  }
-  if nt > nv {
-    let _ = self.emit(LoadNil(dst_base + nv, nt - nv))
   }
 }
 
@@ -1248,19 +1029,14 @@ fn FnState::destructure_decl(
 fn FnState::compile_decl(
   self : FnState,
   kind : @ast.DeclKind,
-  targets : Array[@ast.Target],
-  values : Array[@ast.Expr],
+  target : @ast.Target,
+  value : @ast.Expr,
   line : Int32,
 ) -> Unit raise @bytecode.CompileError {
   self.line = line
   match kind {
     ConstRec => {
-      if targets.length() != 1 || values.length() != 1 {
-        raise @bytecode.CompileError(
-          line, "const rec requires a single binding and function",
-        )
-      }
-      let id = match targets[0] {
+      let id = match target {
         Name(id) => id
         _ =>
           raise @bytecode.CompileError(line, "const rec requires a single name")
@@ -1269,7 +1045,7 @@ fn FnState::compile_decl(
         raise @bytecode.CompileError(id.line, "expected a binding name")
       }
       self.check_not_builtin(id.name, id.line)
-      let fn_lit = match values[0] {
+      let fn_lit = match value {
         Fn(f) => f
         _ =>
           raise @bytecode.CompileError(
@@ -1284,12 +1060,7 @@ fn FnState::compile_decl(
       let _ = self.emit(Closure(r, proto_idx))
     }
     ConstClose => {
-      if targets.length() != 1 || values.length() != 1 {
-        raise @bytecode.CompileError(
-          line, "const close requires a single binding and initializer",
-        )
-      }
-      let id = match targets[0] {
+      let id = match target {
         Name(id) => id
         _ =>
           raise @bytecode.CompileError(
@@ -1300,7 +1071,7 @@ fn FnState::compile_decl(
         self.check_not_builtin(id.name, id.line)
       }
       let r = self.alloc_reg()
-      self.compile_expr_into(values[0], r)
+      self.compile_expr_into(value, r)
       self.line = line
       let _ = self.emit(MarkClose(r))
       self.scopes[self.scopes.length() - 1].has_close = true
@@ -1312,31 +1083,20 @@ fn FnState::compile_decl(
       let is_const = kind == Const
       let seen : Map[String, Bool] = Map([])
       let names : Array[String] = []
-      self.collect_decl_names(targets, seen, names)
+      self.collect_decl_names(target, seen, names)
       // Fast path: single plain name target.
-      if targets.length() == 1 {
-        match targets[0] {
-          Name(id) => {
-            if id.name == "_" {
-              for v in values {
-                self.compile_expr_discard(v)
-              }
-              return
-            }
-            let r = self.alloc_reg()
-            if values.length() == 0 {
-              let _ = self.emit(LoadNil(r, 1))
-            } else {
-              self.compile_expr_into(values[0], r)
-              for i = 1; i < values.length(); i = i + 1 {
-                self.compile_expr_discard(values[i])
-              }
-            }
-            self.declare_local(id.name, r, is_const)
+      match target {
+        Name(id) => {
+          if id.name == "_" {
+            self.compile_expr_discard(value)
             return
           }
-          _ => ()
+          let r = self.alloc_reg()
+          self.compile_expr_into(value, r)
+          self.declare_local(id.name, r, is_const)
+          return
         }
+        _ => ()
       }
       // Pre-allocate surviving local registers before temporaries.
       let reg_pool : Array[Int32] = []
@@ -1345,19 +1105,10 @@ fn FnState::compile_decl(
         reg_pool.push(local_base + i)
       }
       let temp_base = self.next_reg
-      let nt = targets.length()
-      let src_base = self.alloc_regs(nt)
-      self.eval_rhs_into(values, src_base, nt)
+      let src_reg = self.alloc_reg()
+      self.compile_expr_into(value, src_reg)
       let cursor = Ref(0)
-      for i = 0; i < nt; i = i + 1 {
-        self.destructure_decl(
-          targets[i],
-          src_base + i,
-          is_const,
-          reg_pool,
-          cursor,
-        )
-      }
+      self.destructure_decl(target, src_reg, is_const, reg_pool, cursor)
       self.free_to(temp_base)
     }
   }
@@ -1504,27 +1255,21 @@ fn FnState::extract_assign(
 /// Compile 4-phase assignment.
 fn FnState::compile_assign(
   self : FnState,
-  targets : Array[@ast.Target],
-  values : Array[@ast.Expr],
+  target : @ast.Target,
+  value : @ast.Expr,
   line : Int32,
 ) -> Unit raise @bytecode.CompileError {
   self.line = line
   let temp_base = self.next_reg
   // Phase 1: check duplicates, constness, and evaluate Index bases/keys once L->R.
   let seen : Map[String, Bool] = Map([])
-  let prepped : Array[PrepTarget] = []
-  for t in targets {
-    prepped.push(self.prepare_target(t, seen))
-  }
-  // Phase 2: evaluate RHS expressions L->R into temp regs.
-  let nt = targets.length()
-  let src_base = self.alloc_regs(nt)
-  self.eval_rhs_into(values, src_base, nt)
+  let prepped = self.prepare_target(target, seen)
+  // Phase 2: evaluate RHS expression into temp reg.
+  let src_reg = self.alloc_reg()
+  self.compile_expr_into(value, src_reg)
   // Phase 3: destructure L->R collecting writes.
   let writes : Array[WriteOp] = []
-  for i = 0; i < nt; i = i + 1 {
-    self.extract_assign(prepped[i], src_base + i, writes)
-  }
+  self.extract_assign(prepped, src_reg, writes)
   // Phase 4: emit writes in reverse order (R->L).
   self.line = line
   for i = writes.length() - 1; i >= 0; i = i - 1 {
@@ -1589,12 +1334,12 @@ fn FnState::compile_update(
 }
 
 ///|
-/// Compile `break [@label] [exprlist]` or `continue [@label]`.
+/// Compile `break [@label] [expr]` or `continue [@label]`.
 fn FnState::compile_jump(
   self : FnState,
   is_continue : Bool,
   label_opt : String?,
-  values : Array[@ast.Expr],
+  value_opt : @ast.Expr?,
   line : Int32,
 ) -> Unit raise @bytecode.CompileError {
   self.line = line
@@ -1626,16 +1371,16 @@ fn FnState::compile_jump(
         let j = self.emit_jump(fn(pc) { Jump(pc) })
         lbl.continue_jumps.push(j)
       } else {
-        let already_closed = self.emit_send(
-          lbl.sink,
-          values,
-          Some(lbl.break_scope_idx),
-        )
-        if !already_closed && self.needs_close_down_to(lbl.break_scope_idx) {
-          let _ = self.emit(CloseTo(self.scopes[lbl.break_scope_idx].base_reg))
+        self.emit_send(lbl.sink, value_opt)
+        if lbl.sink != Return {
+          if self.needs_close_down_to(lbl.break_scope_idx) {
+            let _ = self.emit(
+              CloseTo(self.scopes[lbl.break_scope_idx].base_reg),
+            )
+          }
+          let j = self.emit_jump(fn(pc) { Jump(pc) })
+          lbl.break_jumps.push(j)
         }
-        let j = self.emit_jump(fn(pc) { Jump(pc) })
-        lbl.break_jumps.push(j)
       }
       return
     }
@@ -1865,65 +1610,40 @@ fn FnState::compile_control(
         self.patch_jump(j, done_pc)
       }
     }
-    ForIn(label_opt, targets, iter_expr, body, line) => {
+    ForIn(label_opt, target, iter_expr, body, line) => {
       self.check_no_dup_label(label_opt, line)
       self.line = line
-      // Outer scope owns iter_fn (iter_base) and close_h (iter_base + 1).
+      // Outer scope owns `iter` (which may also implement `__close`).
       self.push_scope()
       let iter_scope_idx = self.scopes.length() - 1
-      let iter_base = self.alloc_regs(2)
-      self.compile_multi(iter_expr, iter_base)
-      let _ = self.emit(UnpackMulti(iter_base, iter_base, 2))
-      let _ = self.emit(MarkClose(iter_base + 1))
+      let iter_reg = self.alloc_reg()
+      self.compile_expr_into(iter_expr, iter_reg)
+      let _ = self.emit(MarkIterClose(iter_reg))
       self.scopes[iter_scope_idx].has_close = true
       let loop_top = self.cur_pc()
-      // Per-iteration body scope starts at res_base.
+      // Per-iteration body scope starts at res_reg.
       self.push_scope()
       let body_scope_idx = self.scopes.length() - 1
-      let nt = targets.length()
-      let res_base = self.alloc_regs(if nt > 0 { nt } else { 1 })
-      let _ = self.emit(Call(iter_base, 0, false, res_base, nt))
-      let normal_exit_jmp = self.emit_jump(fn(pc) { JumpIfNil(res_base, pc) })
-      // Validate and destructure loop targets (const, dup-checked).
+      let res_reg = self.alloc_reg()
+      let _ = self.emit(Call(iter_reg, 0, res_reg))
+      let normal_exit_jmp = self.emit_jump(fn(pc) { JumpIfNil(res_reg, pc) })
+      // Validate and destructure loop target (const, dup-checked).
       let seen : Map[String, Bool] = Map([])
       let names : Array[String] = []
-      self.collect_decl_names(targets, seen, names)
-      let reg_pool : Array[Int32] = []
-      let mut need_pool = false
-      for t in targets {
-        match t {
-          Pattern(_) => {
-            need_pool = true
-            break
+      self.collect_decl_names(target, seen, names)
+      match target {
+        Name(id) =>
+          if id.name != "_" {
+            self.declare_local(id.name, res_reg, true)
           }
-          _ => ()
-        }
-      }
-      if !need_pool {
-        // Fast path: bind Name targets directly at res_base + i.
-        for i = 0; i < nt; i = i + 1 {
-          match targets[i] {
-            Name(id) =>
-              if id.name != "_" {
-                self.declare_local(id.name, res_base + i, true)
-              }
-            _ => abort("unreachable")
+        _ => {
+          let reg_pool : Array[Int32] = []
+          let local_base = self.alloc_regs(names.length())
+          for i = 0; i < names.length(); i = i + 1 {
+            reg_pool.push(local_base + i)
           }
-        }
-      } else {
-        let local_base = self.alloc_regs(names.length())
-        for i = 0; i < names.length(); i = i + 1 {
-          reg_pool.push(local_base + i)
-        }
-        let cursor = Ref(0)
-        for i = 0; i < nt; i = i + 1 {
-          self.destructure_decl(
-            targets[i],
-            res_base + i,
-            true,
-            reg_pool,
-            cursor,
-          )
+          let cursor = Ref(0)
+          self.destructure_decl(target, res_reg, true, reg_pool, cursor)
         }
       }
       let lbl : LabelState = {
@@ -1943,11 +1663,11 @@ fn FnState::compile_control(
       for j in lbl.continue_jumps {
         self.patch_jump(j, again_pc)
       }
-      // Close per-iteration TBCs & upvalues (does NOT close iter_base/close_h).
+      // Close per-iteration TBCs & upvalues (does NOT close iter_reg).
       self.pop_scope(true)
       let _ = self.emit(Jump(loop_top))
       let _ = self.labels.pop()
-      // Normal exit closes iter_base (including close_h).
+      // Normal exit closes iter_reg if it had `__close`.
       let normal_exit_pc = self.cur_pc()
       self.patch_jump(normal_exit_jmp, normal_exit_pc)
       self.pop_scope(true)
@@ -1962,7 +1682,6 @@ fn FnState::compile_control(
 
 ///|
 /// Compile a block of statements in `sink`.
-/// For `Normal` completion, emits `SetMulti(dst, 0, false)` or `LoadNil(dst, 1)`.
 fn FnState::compile_block(
   self : FnState,
   block : @ast.Block,
@@ -1972,31 +1691,30 @@ fn FnState::compile_block(
   let mut exit_kind = Normal
   for stmt in block.stmts {
     match stmt {
-      Decl(kind, targets, values, line) =>
-        self.compile_decl(kind, targets, values, line)
-      Assign(targets, values, line) =>
-        self.compile_assign(targets, values, line)
+      Decl(kind, target, value, line) =>
+        self.compile_decl(kind, target, value, line)
+      Assign(target, value, line) => self.compile_assign(target, value, line)
       Update(target, op, rhs, line) =>
         self.compile_update(target, op, rhs, line)
       Call(callee, fields, line) =>
         self.compile_call(callee, fields, line, Discard, false)
       Control(ctrl) => self.compile_control(ctrl, Discard)
-      Return(values, line) => {
+      Return(value_opt, line) => {
         self.line = line
-        let _ = self.emit_send(Return, values, None)
+        self.emit_send(Return, value_opt)
         exit_kind = Jumped
       }
-      Yield(values, line) => {
+      Yield(value, line) => {
         self.line = line
-        let closed_early = self.emit_send(sink, values, None)
-        exit_kind = if closed_early { YieldedClosed } else { Yielded }
+        self.emit_send(sink, Some(value))
+        exit_kind = Yielded
       }
-      Break(label_opt, values, line) => {
-        self.compile_jump(false, label_opt, values, line)
+      Break(label_opt, value_opt, line) => {
+        self.compile_jump(false, label_opt, value_opt, line)
         exit_kind = Jumped
       }
       Continue(label_opt, line) => {
-        self.compile_jump(true, label_opt, [], line)
+        self.compile_jump(true, label_opt, None, line)
         exit_kind = Jumped
       }
     }
@@ -2017,6 +1735,6 @@ pub fn compile(
   root.push_scope()
   let _ = root.compile_block(chunk, Return)
   root.pop_scope(false)
-  let _ = root.emit(Return(0, 0, false))
+  let _ = root.emit(ReturnNil)
   root.to_proto()
 }

@@ -1,8 +1,8 @@
 ///|
 /// Outcome of running a coroutine/thread step loop.
 pub(all) enum ResumeResult {
-  Finished(Array[Value])
-  Yielded(Array[Value])
+  Finished(Value)
+  Yielded(Value)
   Errored(Value)
 }
 
@@ -17,7 +17,7 @@ pub struct VM {
   mut non_yieldable : Int32
   /// Yield signaling state set by `std.coroutine.yield` and consumed by VM dispatch.
   mut is_yielding : Bool
-  mut yield_values : Array[Value]
+  mut yield_value : Value
   /// Lexical built-in functions.
   mut require_fn : Value
   mut error_fn : Value
@@ -29,7 +29,7 @@ pub struct VM {
   /// Built-in standard library modules keyed by name (e.g. "std.math").
   std_libs : Map[String, ZTable]
   /// Module cache keyed by host-provided `cache_id`.
-  module_cache : Map[String, Array[Value]]
+  module_cache : Map[String, Value]
   /// Set of `cache_id` currently loading (for cycle detection).
   loading : Map[String, Bool]
   /// Source location captured at the exact point of an uncaught error before unwinding.
@@ -49,7 +49,7 @@ pub fn VM::new(host : Host) -> VM {
     current_thread: main_th,
     non_yieldable: 0,
     is_yielding: false,
-    yield_values: [],
+    yield_value: Value::Nil,
     require_fn: Value::Nil,
     error_fn: Value::Nil,
     type_fn: Value::Nil,
@@ -82,6 +82,33 @@ pub fn VM::fresh_id(self : VM) -> Int64 {
 /// Allocate a fresh empty ZTable.
 pub fn VM::new_table(self : VM) -> ZTable {
   ZTable::new(self.fresh_id())
+}
+
+///|
+/// Build a 2-element positional table `{a, b}` (omitting key 1 if `b` is Nil).
+pub fn VM::make_pair(self : VM, a : Value, b : Value) -> Value {
+  let tbl = self.new_table()
+  match (a, b) {
+    (Nil, Nil) => ()
+    (Nil, _) => {
+      tbl.arr.push(Value::Nil)
+      tbl.arr.push(b)
+      tbl.has_max_pos = true
+      tbl.max_pos_key = 1L
+    }
+    (_, Nil) => {
+      tbl.arr.push(a)
+      tbl.has_max_pos = true
+      tbl.max_pos_key = 0L
+    }
+    (_, _) => {
+      tbl.arr.push(a)
+      tbl.arr.push(b)
+      tbl.has_max_pos = true
+      tbl.max_pos_key = 1L
+    }
+  }
+  Value::Table(tbl)
 }
 
 ///|
@@ -259,40 +286,10 @@ pub fn bind_args(
 }
 
 ///|
-/// Write call results into `thread.stack` at `ret_base` respecting `nresults` (`-1` = MULTRET).
-fn write_results(
-  thread : ZThread,
-  ret_base : Int32,
-  nresults : Int32,
-  vals : Array[Value],
-) -> Unit {
-  if nresults == -1 {
-    let trimmed = trim_nils(vals.copy())
-    thread.ensure_stack(ret_base + trimmed.length())
-    for i = 0; i < trimmed.length(); i = i + 1 {
-      thread.stack[ret_base + i] = trimmed[i]
-    }
-    thread.multi_top = ret_base + trimmed.length()
-  } else {
-    thread.ensure_stack(ret_base + nresults)
-    for i = 0; i < nresults; i = i + 1 {
-      thread.stack[ret_base + i] = if i < vals.length() {
-        vals[i]
-      } else {
-        Value::Nil
-      }
-    }
-  }
-}
-
-///|
-/// Prepend `Bool(true)` to a result array (for successful `pcall`).
-fn prepend_true(vals : Array[Value]) -> Array[Value] {
-  let out : Array[Value] = [Value::Bool(true)]
-  for i = 0; i < vals.length(); i = i + 1 {
-    out.push(vals[i])
-  }
-  out
+/// Write a single call result into `thread.stack[ret_base]`.
+fn write_result(thread : ZThread, ret_base : Int32, val : Value) -> Unit {
+  thread.ensure_stack(ret_base + 1)
+  thread.stack[ret_base] = val
 }
 
 ///|
@@ -330,15 +327,14 @@ fn resolve_callable(
 }
 
 ///|
-/// Collect positional arguments for `Call` / `TailCall` / `SetMulti` / `Return`.
-fn collect_args(
+/// Collect `nargs` positional arguments from `thread.stack` starting at `abs_first`.
+fn collect_pos_args(
   thread : ZThread,
   abs_first : Int32,
-  nfixed : Int32,
-  last_is_multi : Bool,
+  nargs : Int32,
 ) -> Array[Value] {
   let out : Array[Value] = []
-  for i = 0; i < nfixed; i = i + 1 {
+  for i = 0; i < nargs; i = i + 1 {
     let idx = abs_first + i
     out.push(
       if idx < thread.stack.length() {
@@ -347,18 +343,6 @@ fn collect_args(
         Value::Nil
       },
     )
-  }
-  if last_is_multi {
-    let start = abs_first + nfixed
-    for idx = start; idx < thread.multi_top; idx = idx + 1 {
-      out.push(
-        if idx < thread.stack.length() {
-          thread.stack[idx]
-        } else {
-          Value::Nil
-        },
-      )
-    }
   }
   out
 }
@@ -449,10 +433,9 @@ pub fn VM::call_sync(
   func : Value,
   pos_args : Array[Value],
   args_tbl : ZTable?,
-) -> Array[Value] raise ZuaErr {
+) -> Value raise ZuaErr {
   let thread = self.current_thread
   let saved_non_yieldable = self.non_yieldable
-  let saved_multi_top = thread.multi_top
   let saved_stack_len = thread.stack.length()
   let saved_frame_count = thread.frames.length()
   self.non_yieldable = saved_non_yieldable + 1
@@ -470,7 +453,7 @@ pub fn VM::call_sync(
         let res = (nf.func)(self, final_pos, args_tbl)
         if self.is_yielding {
           self.is_yielding = false
-          self.yield_values = []
+          self.yield_value = Value::Nil
           ResumeResult::Errored(
             Value::Str(
               @utf8.encode(
@@ -479,7 +462,7 @@ pub fn VM::call_sync(
             ),
           )
         } else {
-          ResumeResult::Finished(trim_nils(res))
+          ResumeResult::Finished(res)
         }
       } catch {
         ZuaErr(e) => ResumeResult::Errored(e)
@@ -506,7 +489,6 @@ pub fn VM::call_sync(
             pc: 0,
             base,
             ret_base: base,
-            nresults: -1,
             is_pcall: false,
             is_root: true,
             tbc_slots: [],
@@ -530,11 +512,10 @@ pub fn VM::call_sync(
   while thread.stack.length() > saved_stack_len {
     let _ = thread.stack.pop()
   }
-  thread.multi_top = saved_multi_top
   self.non_yieldable = saved_non_yieldable
 
   match result {
-    Finished(vals) => trim_nils(vals)
+    Finished(val) => val
     Yielded(_) =>
       raise err_str("attempt to yield across a metamethod/C-call boundary")
     Errored(err) => raise ZuaErr(err)
@@ -552,7 +533,6 @@ fn VM::dispatch_call(
   pos_args : Array[Value],
   args_tbl : ZTable?,
   ret_base : Int32,
-  nresults : Int32,
   is_tail : Bool,
   is_sync : Bool,
 ) -> ResumeResult? raise ZuaErr {
@@ -574,7 +554,6 @@ fn VM::dispatch_call(
 
         // Setup pcall result destination
         let mut eff_ret_base = ret_base
-        let mut eff_nresults = nresults
         let mut eff_is_root = false
 
         if is_tail {
@@ -583,7 +562,6 @@ fn VM::dispatch_call(
           if !cur.is_pcall {
             let _ = thread.frames.pop()
             eff_ret_base = cur.ret_base
-            eff_nresults = cur.nresults
             eff_is_root = cur.is_root
           } else {
             // Preserve the outer pcall frame by turning it into a PcallReturn wrapper
@@ -592,15 +570,13 @@ fn VM::dispatch_call(
               pc: 0,
               base: cur.base,
               ret_base: cur.ret_base,
-              nresults: cur.nresults,
               is_pcall: true,
               is_root: cur.is_root,
               tbc_slots: [],
-              max_top: cur.base,
+              max_top: cur.base + 1,
             }
             thread.frames[thread.frames.length() - 1] = wrapper
             eff_ret_base = cur.base
-            eff_nresults = -1
             eff_is_root = false
           }
         }
@@ -611,11 +587,11 @@ fn VM::dispatch_call(
         }
         match inner_resolve {
           Err(e) => {
-            let out = [Value::Bool(false), e]
+            let out = self.make_pair(Value::Bool(false), e)
             if eff_is_root {
               return Some(ResumeResult::Finished(out))
             }
-            write_results(thread, eff_ret_base, eff_nresults, out)
+            write_result(thread, eff_ret_base, out)
             return None
           }
           Ok((inner_fn, inner_pos)) =>
@@ -634,11 +610,11 @@ fn VM::dispatch_call(
                 }
                 match inner_bind {
                   Err(e) => {
-                    let out = [Value::Bool(false), e]
+                    let out = self.make_pair(Value::Bool(false), e)
                     if eff_is_root {
                       return Some(ResumeResult::Finished(out))
                     }
-                    write_results(thread, eff_ret_base, eff_nresults, out)
+                    write_result(thread, eff_ret_base, out)
                     return None
                   }
                   Ok((ibound, irest)) => {
@@ -653,7 +629,6 @@ fn VM::dispatch_call(
                       pc: 0,
                       base: new_base,
                       ret_base: eff_ret_base,
-                      nresults: eff_nresults,
                       is_pcall: true,
                       is_root: eff_is_root,
                       tbc_slots: [],
@@ -671,34 +646,33 @@ fn VM::dispatch_call(
                 }
                 if self.is_yielding {
                   self.is_yielding = false
-                  let yvals = self.yield_values
-                  self.yield_values = []
+                  let yval = self.yield_value
+                  self.yield_value = Value::Nil
                   thread.yield_ret_base = eff_ret_base
-                  thread.yield_nresults = eff_nresults
                   thread.yield_wrap_pcall = true
                   thread.yield_is_root = eff_is_root
                   thread.status = ThreadStatus::Suspended
-                  return Some(ResumeResult::Yielded(yvals))
+                  return Some(ResumeResult::Yielded(yval))
                 }
                 let out = match native_res {
-                  Ok(res) => prepend_true(trim_nils(res))
-                  Err(e) => [Value::Bool(false), e]
+                  Ok(res) => self.make_pair(Value::Bool(true), res)
+                  Err(e) => self.make_pair(Value::Bool(false), e)
                 }
                 if eff_is_root {
                   return Some(ResumeResult::Finished(out))
                 }
-                write_results(thread, eff_ret_base, eff_nresults, out)
+                write_result(thread, eff_ret_base, out)
                 return None
               }
               _ => {
-                let out = [
+                let out = self.make_pair(
                   Value::Bool(false),
                   Value::Str(@utf8.encode("attempt to call non-callable value")),
-                ]
+                )
                 if eff_is_root {
                   return Some(ResumeResult::Finished(out))
                 }
-                write_results(thread, eff_ret_base, eff_nresults, out)
+                write_result(thread, eff_ret_base, out)
                 return None
               }
             }
@@ -711,7 +685,6 @@ fn VM::dispatch_call(
   match resolved {
     NativeFn(nf) => {
       let mut eff_ret_base = ret_base
-      let mut eff_nresults = nresults
       let mut eff_is_pcall = false
       let mut eff_is_root = false
 
@@ -720,7 +693,6 @@ fn VM::dispatch_call(
         close_open_upvals(thread, cur.base)
         let _ = thread.frames.pop()
         eff_ret_base = cur.ret_base
-        eff_nresults = cur.nresults
         eff_is_pcall = cur.is_pcall
         eff_is_root = cur.is_root
       }
@@ -734,31 +706,27 @@ fn VM::dispatch_call(
       }
       if self.is_yielding {
         self.is_yielding = false
-        let yvals = self.yield_values
-        self.yield_values = []
+        let yval = self.yield_value
+        self.yield_value = Value::Nil
         thread.yield_ret_base = eff_ret_base
-        thread.yield_nresults = eff_nresults
         thread.yield_wrap_pcall = eff_is_pcall
         thread.yield_is_root = eff_is_root
         thread.status = ThreadStatus::Suspended
-        return Some(ResumeResult::Yielded(yvals))
+        return Some(ResumeResult::Yielded(yval))
       }
       let final_out = match call_res {
-        Ok(res) => {
-          let out = trim_nils(res)
+        Ok(res) =>
           if eff_is_pcall {
-            prepend_true(out)
+            self.make_pair(Value::Bool(true), res)
           } else {
-            out
+            res
           }
-        }
-        Err(e) => [Value::Bool(false), e]
+        Err(e) => self.make_pair(Value::Bool(false), e)
       }
       if eff_is_root {
         return Some(ResumeResult::Finished(final_out))
       }
-      write_results(thread, eff_ret_base, eff_nresults, final_out)
-      // If we just popped into a PcallReturn wrapper, handle it in next loop iteration
+      write_result(thread, eff_ret_base, final_out)
       ignore(is_sync)
       None
     }
@@ -784,7 +752,6 @@ fn VM::dispatch_call(
           pc: 0,
           base,
           ret_base: cur.ret_base,
-          nresults: cur.nresults,
           is_pcall: cur.is_pcall,
           is_root: cur.is_root,
           tbc_slots: [],
@@ -804,7 +771,6 @@ fn VM::dispatch_call(
           pc: 0,
           base: new_base,
           ret_base,
-          nresults,
           is_pcall: false,
           is_root: false,
           tbc_slots: [],
@@ -855,11 +821,11 @@ fn VM::handle_error(
     }
     let pframe = thread.frames.pop().unwrap()
     cur_err = self.unwind_frame_tbcs(thread, pframe, cur_err)
-    let out = [Value::Bool(false), cur_err]
+    let out = self.make_pair(Value::Bool(false), cur_err)
     if pframe.is_root {
       return Some(ResumeResult::Finished(out))
     }
-    write_results(thread, pframe.ret_base, pframe.nresults, out)
+    write_result(thread, pframe.ret_base, out)
     return None
   }
 
@@ -908,16 +874,20 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
       None => {
         // Synthetic PcallReturn frame (created when a pcall frame tail-calls another pcall)
         let _ = thread.frames.pop()
-        let vals = collect_args(thread, frame.base, 0, true)
-        let out = if frame.is_pcall {
-          prepend_true(trim_nils(vals))
+        let val = if frame.base < thread.stack.length() {
+          thread.stack[frame.base]
         } else {
-          trim_nils(vals)
+          Value::Nil
+        }
+        let out = if frame.is_pcall {
+          self.make_pair(Value::Bool(true), val)
+        } else {
+          val
         }
         if frame.is_root {
           return ResumeResult::Finished(out)
         }
-        write_results(thread, frame.ret_base, frame.nresults, out)
+        write_result(thread, frame.ret_base, out)
         continue
       }
     }
@@ -926,7 +896,7 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
     let base = frame.base
 
     if frame.pc >= proto.code.length() {
-      // Implicit return of zero results
+      // Implicit return of nil
       let step_res = try {
         self.close_frame_tbcs(thread, frame, base, Value::Nil)
         Ok(())
@@ -941,11 +911,15 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           }
         Ok(_) => {
           let _ = thread.frames.pop()
-          let out = if frame.is_pcall { [Value::Bool(true)] } else { [] }
+          let out = if frame.is_pcall {
+            self.make_pair(Value::Bool(true), Value::Nil)
+          } else {
+            Value::Nil
+          }
           if frame.is_root {
             return ResumeResult::Finished(out)
           }
-          write_results(thread, frame.ret_base, frame.nresults, out)
+          write_result(thread, frame.ret_base, out)
           continue
         }
       }
@@ -1051,6 +1025,18 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           }
           Ok(None)
         }
+        MarkIterClose(reg) => {
+          let v = thread.stack[base + reg]
+          match v {
+            Table(_) =>
+              match get_metamethod(v, "__close") {
+                Nil => ()
+                _ => frame.tbc_slots.push(base + reg)
+              }
+            _ => ()
+          }
+          Ok(None)
+        }
         CloseTo(from_reg) => {
           self.close_frame_tbcs(thread, frame, base + from_reg, Value::Nil)
           Ok(None)
@@ -1122,24 +1108,6 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
             }
           }
           thread.stack[base + cursor_reg] = Value::Int(finish)
-          Ok(None)
-        }
-        TableAppendMulti(tbl_reg, cursor_reg, first_reg) => {
-          let tbl = expect_table(thread.stack[base + tbl_reg], "expected table")
-          let cursor = expect_int(thread.stack[base + cursor_reg])
-          let vals = trim_nils(collect_args(thread, base + first_reg, 0, true))
-          for i = 0; i < vals.length(); i = i + 1 {
-            let off = i.to_int64()
-            if @int64.MAX_VALUE - cursor < off {
-              raise err_str("table position overflow")
-            }
-            tbl.raw_set(Value::Int(cursor + off), vals[i])
-          }
-          let add_len = vals.length().to_int64()
-          if @int64.MAX_VALUE - cursor < add_len {
-            raise err_str("table position overflow")
-          }
-          thread.stack[base + cursor_reg] = Value::Int(cursor + add_len)
           Ok(None)
         }
         TableRest(dst, src_reg, pos_count, consumed_cidx) => {
@@ -1413,81 +1381,35 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
             }
           }
         }
-        SetMulti(first_reg, nfixed, last_is_multi) => {
-          let vals = trim_nils(
-            collect_args(thread, base + first_reg, nfixed, last_is_multi),
-          )
-          thread.ensure_stack(base + first_reg + vals.length())
-          for i = 0; i < vals.length(); i = i + 1 {
-            thread.stack[base + first_reg + i] = vals[i]
-          }
-          thread.multi_top = base + first_reg + vals.length()
-          Ok(None)
-        }
-        UnpackMulti(dst_reg, src_multi_reg, count) => {
-          let src_start = base + src_multi_reg
-          let avail = if thread.multi_top > src_start {
-            thread.multi_top - src_start
-          } else {
-            0
-          }
-          let tmp : Array[Value] = []
-          for i = 0; i < count; i = i + 1 {
-            tmp.push(
-              if i < avail {
-                thread.stack[src_start + i]
-              } else {
-                Value::Nil
-              },
-            )
-          }
-          thread.ensure_stack(base + dst_reg + count)
-          for i = 0; i < count; i = i + 1 {
-            thread.stack[base + dst_reg + i] = tmp[i]
-          }
-          Ok(None)
-        }
-        Call(func_reg, nfixed, last_is_multi, ret_reg, nresults) => {
+        Call(func_reg, nargs, ret_reg) => {
           let func = thread.stack[base + func_reg]
-          let args = collect_args(
-            thread,
-            base + func_reg + 1,
-            nfixed,
-            last_is_multi,
-          )
+          let args = collect_pos_args(thread, base + func_reg + 1, nargs)
           let r = self.dispatch_call(
             thread,
             func,
             args,
             None,
             base + ret_reg,
-            nresults,
             false,
             is_sync,
           )
           Ok(r)
         }
-        TailCall(func_reg, nfixed, last_is_multi) => {
+        TailCall(func_reg, nargs) => {
           let func = thread.stack[base + func_reg]
-          let args = collect_args(
-            thread,
-            base + func_reg + 1,
-            nfixed,
-            last_is_multi,
-          )
+          let args = collect_pos_args(thread, base + func_reg + 1, nargs)
           let r = self.dispatch_call(
             thread,
             func,
             args,
             None,
             frame.ret_base,
-            frame.nresults,
             true,
             is_sync,
           )
           Ok(r)
         }
-        CallNamed(func_reg, args_tbl_reg, ret_reg, nresults) => {
+        CallNamed(func_reg, args_tbl_reg, ret_reg) => {
           let func = thread.stack[base + func_reg]
           let args_tbl = expect_table(
             thread.stack[base + args_tbl_reg],
@@ -1499,7 +1421,6 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
             [],
             Some(args_tbl),
             base + ret_reg,
-            nresults,
             false,
             is_sync,
           )
@@ -1517,26 +1438,42 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
             [],
             Some(args_tbl),
             frame.ret_base,
-            frame.nresults,
             true,
             is_sync,
           )
           Ok(r)
         }
-        Return(first_reg, nfixed, last_is_multi) => {
-          // 1. Capture outgoing return values FIRST before closing any TBCs or upvals!
-          let vals = trim_nils(
-            collect_args(thread, base + first_reg, nfixed, last_is_multi),
-          )
+        Return(val_reg) => {
+          // 1. Capture outgoing return value FIRST before closing any TBCs or upvals!
+          let val = thread.stack[base + val_reg]
           // 2. Close all remaining TBCs & open upvals of this frame with err = Nil.
           self.close_frame_tbcs(thread, frame, base, Value::Nil)
-          // 3. Pop frame and deliver results to caller.
+          // 3. Pop frame and deliver result to caller.
           let _ = thread.frames.pop()
-          let out = if frame.is_pcall { prepend_true(vals) } else { vals }
+          let out = if frame.is_pcall {
+            self.make_pair(Value::Bool(true), val)
+          } else {
+            val
+          }
           if frame.is_root {
             Ok(Some(ResumeResult::Finished(out)))
           } else {
-            write_results(thread, frame.ret_base, frame.nresults, out)
+            write_result(thread, frame.ret_base, out)
+            Ok(None)
+          }
+        }
+        ReturnNil => {
+          self.close_frame_tbcs(thread, frame, base, Value::Nil)
+          let _ = thread.frames.pop()
+          let out = if frame.is_pcall {
+            self.make_pair(Value::Bool(true), Value::Nil)
+          } else {
+            Value::Nil
+          }
+          if frame.is_root {
+            Ok(Some(ResumeResult::Finished(out)))
+          } else {
+            write_result(thread, frame.ret_base, out)
             Ok(None)
           }
         }
@@ -1555,17 +1492,20 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
         }
     }
   }
-  ResumeResult::Finished([])
+  ResumeResult::Finished(Value::Nil)
 }
 
 ///|
-/// Resume a coroutine `co` with `args`.
+/// Resume a coroutine `co` with arguments.
+/// First resume forwards `(pos_args, args_tbl)` to the coroutine function;
+/// subsequent resumes accept a single optional `value` returned from `coroutine.yield`.
 /// Follows Lua 5.5 semantics: errors leave `co`'s stack intact until `close_thread(co)`.
 pub fn VM::resume_thread(
   self : VM,
   co : ZThread,
-  args : Array[Value],
-) -> Result[Array[Value], Value] {
+  pos_args : Array[Value],
+  args_tbl : ZTable?,
+) -> Result[Value, Value] raise ZuaErr {
   match co.status {
     Dead => return Err(Value::Str(@utf8.encode("cannot resume dead coroutine")))
     Running | Normal =>
@@ -1573,6 +1513,21 @@ pub fn VM::resume_thread(
         Value::Str(@utf8.encode("cannot resume non-suspended coroutine")),
       )
     Suspended => ()
+  }
+
+  // Validate single-value argument before switching threads on a subsequent resume.
+  let resume_val : Value = match co.init_fn {
+    Some(_) => Value::Nil
+    None => {
+      let (bound, _) = bind_args(
+        self,
+        [@utf8.encode("value")],
+        false,
+        pos_args,
+        args_tbl,
+      )
+      bound[0]
+    }
   }
 
   let prev_thread = self.current_thread
@@ -1590,7 +1545,13 @@ pub fn VM::resume_thread(
       match init_f {
         Closure(cl) => {
           let bind_res = Ok(
-            bind_args(self, cl.proto.param_names, cl.proto.has_rest, args, None),
+            bind_args(
+              self,
+              cl.proto.param_names,
+              cl.proto.has_rest,
+              pos_args,
+              args_tbl,
+            ),
           ) catch {
             ZuaErr(e) => Err(e)
           }
@@ -1603,7 +1564,6 @@ pub fn VM::resume_thread(
                 pc: 0,
                 base: 0,
                 ret_base: 0,
-                nresults: -1,
                 is_pcall: false,
                 is_root: true,
                 tbc_slots: [],
@@ -1615,22 +1575,21 @@ pub fn VM::resume_thread(
           }
         }
         NativeFn(nf) => {
-          let nres = Ok((nf.func)(self, args, None)) catch {
+          let nres = Ok((nf.func)(self, pos_args, args_tbl)) catch {
             ZuaErr(e) => Err(e)
           }
           if self.is_yielding {
             self.is_yielding = false
-            let yvals = self.yield_values
-            self.yield_values = []
+            let yval = self.yield_value
+            self.yield_value = Value::Nil
             co.yield_ret_base = 0
-            co.yield_nresults = -1
             co.yield_wrap_pcall = false
             co.yield_is_root = true
             co.status = ThreadStatus::Suspended
-            ResumeResult::Yielded(yvals)
+            ResumeResult::Yielded(yval)
           } else {
             match nres {
-              Ok(vals) => ResumeResult::Finished(trim_nils(vals))
+              Ok(val) => ResumeResult::Finished(val)
               Err(e) => ResumeResult::Errored(e)
             }
           }
@@ -1642,18 +1601,17 @@ pub fn VM::resume_thread(
       }
     }
     None => {
-      let trimmed = trim_nils(args.copy())
       let deliver = if co.yield_wrap_pcall {
         co.yield_wrap_pcall = false
-        prepend_true(trimmed)
+        self.make_pair(Value::Bool(true), resume_val)
       } else {
-        trimmed
+        resume_val
       }
       if co.yield_is_root {
         co.yield_is_root = false
         ResumeResult::Finished(deliver)
       } else {
-        write_results(co, co.yield_ret_base, co.yield_nresults, deliver)
+        write_result(co, co.yield_ret_base, deliver)
         self.run_thread(co, false)
       }
     }
@@ -1664,15 +1622,15 @@ pub fn VM::resume_thread(
   self.non_yieldable = prev_non_yieldable
 
   match res {
-    Finished(vals) => {
+    Finished(val) => {
       co.status = ThreadStatus::Dead
       co.frames.clear()
       co.stack.clear()
-      Ok(trim_nils(vals))
+      Ok(val)
     }
-    Yielded(vals) => {
+    Yielded(val) => {
       co.status = ThreadStatus::Suspended
-      Ok(trim_nils(vals))
+      Ok(val)
     }
     Errored(err) => {
       // Leave co.frames and co.stack intact until coroutine.close(co)!
@@ -1758,21 +1716,20 @@ fn format_uncaught_error(
 
 ///|
 /// Execute a top-level compiled Proto on the VM's main thread.
-/// Returns `Ok(trimmed_results)` or `Err("source:line: message")`.
+/// Returns `Ok(result)` or `Err("source:line: message")`.
 pub fn VM::run_proto(
   self : VM,
   proto : @bytecode.Proto,
-) -> Result[Array[Value], String] {
+) -> Result[Value, String] {
   let thread = self.main_thread
   self.current_thread = thread
   thread.status = ThreadStatus::Running
   thread.frames.clear()
   thread.stack.clear()
   thread.open_upvals.clear()
-  thread.multi_top = 0
   self.non_yieldable = 0
   self.is_yielding = false
-  self.yield_values = []
+  self.yield_value = Value::Nil
 
   let closure : ZClosure = {
     id: self.fresh_id(),
@@ -1786,7 +1743,6 @@ pub fn VM::run_proto(
     pc: 0,
     base: 0,
     ret_base: 0,
-    nresults: -1,
     is_pcall: false,
     is_root: true,
     tbc_slots: [],
@@ -1798,11 +1754,11 @@ pub fn VM::run_proto(
   while thread.frames.length() > 0 {
     let res = self.run_thread_capturing_err(thread)
     match res {
-      Ok(vals) => return Ok(trim_nils(vals))
+      Ok(val) => return Ok(val)
       Err(formatted) => return Err(formatted)
     }
   }
-  Ok([])
+  Ok(Value::Nil)
 }
 
 ///|
@@ -1810,7 +1766,7 @@ pub fn VM::run_proto(
 fn VM::run_thread_capturing_err(
   self : VM,
   thread : ZThread,
-) -> Result[Array[Value], String] {
+) -> Result[Value, String] {
   let fallback = match thread.frames[0].closure {
     Some(cl) => cl.proto.source
     None => ""
@@ -1818,7 +1774,7 @@ fn VM::run_thread_capturing_err(
   self.last_err_source = ""
   self.last_err_line = 0
   match self.run_thread(thread, true) {
-    Finished(vals) => Ok(vals)
+    Finished(val) => Ok(val)
     Yielded(_) => Err(fallback + ": attempt to yield from outside a coroutine")
     Errored(err) => {
       let msg = format_value(err)

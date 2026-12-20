@@ -12,10 +12,7 @@ fn block(stmts : Array[@ast.Stmt], line~ : Int32 = 1) -> @ast.Block {
 fn check_proto_invariants(proto : @bytecode.Proto) -> Unit raise {
   assert_eq(proto.lines.length(), proto.code.length())
   assert_true(proto.code.length() >= 1)
-  assert_eq(
-    proto.code[proto.code.length() - 1],
-    @bytecode.Op::Return(0, 0, false),
-  )
+  assert_eq(proto.code[proto.code.length() - 1], @bytecode.Op::ReturnNil)
   for child in proto.protos {
     check_proto_invariants(child)
   }
@@ -65,7 +62,7 @@ test "builtins emit LoadBuiltin and cannot be rebound or assigned" {
     @bytecode.BUILTIN_SETMETATABLE,
   ]
   for i = 0; i < names.length(); i = i + 1 {
-    let chunk = block([Return([Name(ident(names[i]))], 1)])
+    let chunk = block([Return(Some(Name(ident(names[i]))), 1)])
     let proto = @compiler.compile(chunk, "builtins.zua")
     check_proto_invariants(proto)
     assert_true(
@@ -78,17 +75,19 @@ test "builtins emit LoadBuiltin and cannot be rebound or assigned" {
     )
     // Rebinding rejected
     compile_expect_err(
-      block([Decl(Const, [Name(ident(names[i]))], [Int(1L, 1)], 1)]),
+      block([Decl(Const, Name(ident(names[i])), Int(1L, 1), 1)]),
       "cannot rebind",
     )
     // Assigning rejected
     compile_expect_err(
-      block([Assign([Name(ident(names[i]))], [Int(1L, 1)], 1)]),
+      block([Assign(Name(ident(names[i])), Int(1L, 1), 1)]),
       "cannot assign to",
     )
   }
   // Builtin name as table key is allowed
-  let tbl_chunk = block([Return([Table([Named("type", Int(1L, 1), 1)], 1)], 1)])
+  let tbl_chunk = block([
+    Return(Some(Table([Named("type", Int(1L, 1), 1)], 1)), 1),
+  ])
   let proto = @compiler.compile(tbl_chunk, "tbl.zua")
   check_proto_invariants(proto)
 }
@@ -97,43 +96,54 @@ test "builtins emit LoadBuiltin and cannot be rebound or assigned" {
 test "scoping errors: unknown, const assign, duplicates, wildcards" {
   // Unknown name
   compile_expect_err(
-    block([Return([Name(ident("missing"))], 3)]),
+    block([Return(Some(Name(ident("missing"))), 3)]),
     "unknown name",
   )
   // Assign to const
   compile_expect_err(
     block([
-      Decl(Const, [Name(ident("x"))], [Int(1L, 1)], 1),
-      Assign([Name(ident("x"))], [Int(2L, 2)], 2),
+      Decl(Const, Name(ident("x")), Int(1L, 1), 1),
+      Assign(Name(ident("x")), Int(2L, 2), 2),
     ]),
     "cannot assign to",
   )
-  // Duplicate binding in single decl
+  // Duplicate binding in single destructuring decl
   compile_expect_err(
     block([
       Decl(
         Local,
-        [Name(ident("a")), Name(ident("a"))],
-        [Int(1L, 1), Int(2L, 1)],
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("a")), default: None, line: 1, },
+            { key: Pos(1), target: Name(ident("a")), default: None, line: 1, },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 1,
+        }),
+        Table([Positional(Int(1L, 1), 1), Positional(Int(2L, 1), 1)], 1),
         1,
       ),
     ]),
     "duplicate binding",
   )
   // Reading _ wildcard
-  compile_expect_err(block([Return([Name(ident("_"))], 1)]), "unknown name _")
+  compile_expect_err(
+    block([Return(Some(Name(ident("_"))), 1)]),
+    "unknown name _",
+  )
   // _ as fn param
   compile_expect_err(
     block([
       Return(
-        [
+        Some(
           Fn({
             params: [{ name: ident("_"), default: None, }],
             rest: None,
             body: block([]),
             line: 1,
           }),
-        ],
+        ),
         1,
       ),
     ]),
@@ -143,7 +153,9 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
   compile_expect_err(
     block([
       Return(
-        [Fn({ params: [], rest: Some(ident("_")), body: block([]), line: 1, })],
+        Some(
+          Fn({ params: [], rest: Some(ident("_")), body: block([]), line: 1, }),
+        ),
         1,
       ),
     ]),
@@ -154,24 +166,44 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
     block([
       Decl(
         ConstRec,
-        [Name(ident("_"))],
-        [Fn({ params: [], rest: None, body: block([]), line: 1, })],
+        Name(ident("_")),
+        Fn({ params: [], rest: None, body: block([]), line: 1, }),
         1,
       ),
     ]),
     "expected a binding name",
   )
-  // Multiple _ wildcards allowed in decl & assign & close
+  // Multiple _ wildcards allowed in destructuring decl & assign & close
   let ok = @compiler.compile(
     block([
       Decl(
         Local,
-        [Name(ident("_")), Name(ident("_"))],
-        [Int(1L, 1), Int(2L, 1)],
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("_")), default: None, line: 1, },
+            { key: Pos(1), target: Name(ident("_")), default: None, line: 1, },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 1,
+        }),
+        Table([Positional(Int(1L, 1), 1), Positional(Int(2L, 1), 1)], 1),
         1,
       ),
-      Assign([Name(ident("_")), Name(ident("_"))], [Int(3L, 2), Int(4L, 2)], 2),
-      Decl(ConstClose, [Name(ident("_"))], [Nil(3)], 3),
+      Assign(
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("_")), default: None, line: 2, },
+            { key: Pos(1), target: Name(ident("_")), default: None, line: 2, },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Table([Positional(Int(3L, 2), 2), Positional(Int(4L, 2), 2)], 2),
+        2,
+      ),
+      Decl(ConstClose, Name(ident("_")), Nil(3), 3),
     ]),
     "wild.zua",
   )
@@ -187,12 +219,23 @@ test "function params, UTF-8 names, defaults, and rest slot" {
     ],
     rest: Some(ident("rest")),
     body: block([
-      Assign([Name(ident("x"))], [Int(9L, 2)], 2),
-      Return([Name(ident("y")), Name(ident("rest"))], 3),
+      Assign(Name(ident("x")), Int(9L, 2), 2),
+      Return(
+        Some(
+          Table(
+            [
+              Positional(Name(ident("y")), 3),
+              Positional(Name(ident("rest")), 3),
+            ],
+            3,
+          ),
+        ),
+        3,
+      ),
     ]),
     line: 1,
   })
-  let proto = @compiler.compile(block([Return([fn_expr], 1)]), "params.zua")
+  let proto = @compiler.compile(block([Return(Some(fn_expr), 1)]), "params.zua")
   check_proto_invariants(proto)
   let fp = proto.protos[0]
   assert_eq(fp.param_names.length(), 2)
@@ -217,15 +260,15 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
     params: [],
     rest: None,
     body: block([
-      Assign([Name(ident("x"))], [Int(2L, 3)], 3),
-      Return([Name(ident("x"))], 3),
+      Assign(Name(ident("x")), Int(2L, 3), 3),
+      Return(Some(Name(ident("x"))), 3),
     ]),
     line: 3,
   })
   let middle : @ast.Expr = Fn({
     params: [],
     rest: None,
-    body: block([Return([inner], 2)]),
+    body: block([Return(Some(inner), 2)]),
     line: 2,
   })
   let chunk = block([
@@ -233,8 +276,8 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
       Do(
         None,
         block([
-          Decl(Local, [Name(ident("x"))], [Int(1L, 1)], 1),
-          Decl(Const, [Name(ident("m"))], [middle], 2),
+          Decl(Local, Name(ident("x")), Int(1L, 1), 1),
+          Decl(Const, Name(ident("m")), middle, 2),
         ]),
         1,
       ),
@@ -272,18 +315,16 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
   let rec_chunk = block([
     Decl(
       ConstRec,
-      [Name(ident("f"))],
-      [
-        Fn({
-          params: [],
-          rest: None,
-          body: block([Return([Call(Name(ident("f")), [], 2)], 2)]),
-          line: 1,
-        }),
-      ],
+      Name(ident("f")),
+      Fn({
+        params: [],
+        rest: None,
+        body: block([Return(Some(Call(Name(ident("f")), [], 2)), 2)]),
+        line: 1,
+      }),
       1,
     ),
-    Return([Name(ident("f"))], 3),
+    Return(Some(Name(ident("f"))), 3),
   ])
   let rp = @compiler.compile(rec_chunk, "rec.zua")
   check_proto_invariants(rp)
@@ -295,7 +336,7 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
   assert_true(
     has_op(rp.protos[0].code, fn(op) {
       match op {
-        TailCall(_, 0, false) => true
+        TailCall(_, 0) => true
         _ => false
       }
     }),
@@ -303,28 +344,26 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
 }
 
 ///|
-test "tail calls: allowed in if branches, suppressed by Paren and const close" {
+test "tail calls: allowed in if branches, suppressed by const close" {
   // Tail call inside => if ... then => f() else => g() end
   let tc_if = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
-    Decl(Const, [Name(ident("g"))], [Nil(1)], 1),
-    Decl(Const, [Name(ident("c"))], [Bool(true, 1)], 1),
+    Decl(Const, Name(ident("f")), Nil(1), 1),
+    Decl(Const, Name(ident("g")), Nil(1), 1),
+    Decl(Const, Name(ident("c")), Bool(true, 1), 1),
     Yield(
-      [
-        Control(
-          If(
-            [
-              {
-                cond: Name(ident("c")),
-                body: block([Yield([Call(Name(ident("f")), [], 2)], 2)]),
-                line: 2,
-              },
-            ],
-            Some(block([Yield([Call(Name(ident("g")), [], 3)], 3)])),
-            2,
-          ),
+      Control(
+        If(
+          [
+            {
+              cond: Name(ident("c")),
+              body: block([Yield(Call(Name(ident("f")), [], 2), 2)]),
+              line: 2,
+            },
+          ],
+          Some(block([Yield(Call(Name(ident("g")), [], 3), 3)])),
+          2,
         ),
-      ],
+      ),
       2,
     ),
   ])
@@ -333,7 +372,7 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
   assert_eq(
     count_op(p1.code, fn(op) {
       match op {
-        TailCall(_, 0, false) => true
+        TailCall(_, 0) => true
         _ => false
       }
     }),
@@ -341,8 +380,8 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
   )
   // Named tail call
   let tc_named = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
-    Return([Call(Name(ident("f")), [Named("a", Int(1L, 1), 1)], 1)], 1),
+    Decl(Const, Name(ident("f")), Nil(1), 1),
+    Return(Some(Call(Name(ident("f")), [Named("a", Int(1L, 1), 1)], 1)), 1),
   ])
   let p_named = @compiler.compile(tc_named, "tc_named.zua")
   check_proto_invariants(p_named)
@@ -354,33 +393,33 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
       }
     }),
   )
-  // return (f()) is NOT a tail call
-  let no_tc_paren = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
-    Return([Paren(Call(Name(ident("f")), [], 1), 1)], 1),
+  // return (f()) is pure grouping and still tail-calls in single-valued model
+  let tc_paren = block([
+    Decl(Const, Name(ident("f")), Nil(1), 1),
+    Return(Some(Paren(Call(Name(ident("f")), [], 1), 1)), 1),
   ])
-  let p2 = @compiler.compile(no_tc_paren, "paren.zua")
+  let p2 = @compiler.compile(tc_paren, "paren.zua")
   check_proto_invariants(p2)
   assert_true(
-    !has_op(p2.code, fn(op) {
+    has_op(p2.code, fn(op) {
       match op {
-        TailCall(_, _, _) | TailCallNamed(_, _) => true
+        TailCall(_, 0) => true
         _ => false
       }
     }),
   )
-  // const close disables TailCall and emits Call(..., -1) + Return(..., 0, true)
+  // const close disables TailCall and emits Call + Return (VM closes TBCs on Return)
   let no_tc_close = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
-    Decl(ConstClose, [Name(ident("h"))], [Nil(2)], 2),
-    Return([Call(Name(ident("f")), [], 3)], 3),
+    Decl(Const, Name(ident("f")), Nil(1), 1),
+    Decl(ConstClose, Name(ident("h")), Nil(2), 2),
+    Return(Some(Call(Name(ident("f")), [], 3)), 3),
   ])
   let p3 = @compiler.compile(no_tc_close, "close_tc.zua")
   check_proto_invariants(p3)
   assert_true(
     !has_op(p3.code, fn(op) {
       match op {
-        TailCall(_, _, _) => true
+        TailCall(_, _) => true
         _ => false
       }
     }),
@@ -396,7 +435,7 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
   assert_true(
     has_op(p3.code, fn(op) {
       match op {
-        Call(_, 0, false, _, -1) => true
+        Call(_, 0, _) => true
         _ => false
       }
     }),
@@ -404,7 +443,7 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
   assert_true(
     has_op(p3.code, fn(op) {
       match op {
-        Return(_, 0, true) => true
+        Return(_) => true
         _ => false
       }
     }),
@@ -412,82 +451,36 @@ test "tail calls: allowed in if branches, suppressed by Paren and const close" {
 }
 
 ///|
-test "const close Multi overlap protects close handle before CloseTo" {
-  // Non-overlapping: const a, b, c = do const close h = nil; => 1, 2, 3 end
-  // (src_base reserves 3 slots so h is strictly above dst+2: SetMulti runs BEFORE CloseTo.)
-  let non_overlap = block([
+test "const close with single-valued do block closes before return" {
+  let do_blk = block([
     Decl(
       Const,
-      [Name(ident("a")), Name(ident("b")), Name(ident("c"))],
-      [
-        Control(
-          Do(
-            None,
-            block([
-              Decl(ConstClose, [Name(ident("h"))], [Nil(2)], 2),
-              Yield([Int(1L, 3), Int(2L, 3), Int(3L, 3)], 3),
-            ]),
-            1,
-          ),
-        ),
-      ],
-      1,
-    ),
-  ])
-  let p_no = @compiler.compile(non_overlap, "non_overlap.zua")
-  check_proto_invariants(p_no)
-  let mut close_pc = -1
-  let mut setmulti_pc = -1
-  for i = 0; i < p_no.code.length(); i = i + 1 {
-    match p_no.code[i] {
-      CloseTo(_) => if close_pc == -1 { close_pc = i }
-      SetMulti(_, 3, false) => if setmulti_pc == -1 { setmulti_pc = i }
-      _ => ()
-    }
-  }
-  assert_true(close_pc >= 0 && setmulti_pc >= 0)
-  assert_true(setmulti_pc < close_pc)
-
-  // Overlapping: { do const close h = nil; => 1, 2, 3 end }
-  // (table append allocates 1 slot for Multi so h is at dst+1: CloseTo runs BEFORE SetMulti.)
-  let overlap = block([
-    Return(
-      [
-        Table(
-          [
-            Positional(
-              Control(
-                Do(
-                  None,
-                  block([
-                    Decl(ConstClose, [Name(ident("h"))], [Nil(2)], 2),
-                    Yield([Int(1L, 3), Int(2L, 3), Int(3L, 3)], 3),
-                  ]),
-                  1,
-                ),
-              ),
-              1,
-            ),
-          ],
+      Name(ident("a")),
+      Control(
+        Do(
+          None,
+          block([
+            Decl(ConstClose, Name(ident("h")), Nil(2), 2),
+            Yield(Int(42L, 3), 3),
+          ]),
           1,
         ),
-      ],
+      ),
       1,
     ),
   ])
-  let p_ov = @compiler.compile(overlap, "overlap.zua")
-  check_proto_invariants(p_ov)
-  let mut ov_close_pc = -1
-  let mut ov_setmulti_pc = -1
-  for i = 0; i < p_ov.code.length(); i = i + 1 {
-    match p_ov.code[i] {
-      CloseTo(_) => if ov_close_pc == -1 { ov_close_pc = i }
-      SetMulti(_, 3, false) => if ov_setmulti_pc == -1 { ov_setmulti_pc = i }
+  let p = @compiler.compile(do_blk, "do_close.zua")
+  check_proto_invariants(p)
+  let mut close_pc = -1
+  let mut mark_pc = -1
+  for i = 0; i < p.code.length(); i = i + 1 {
+    match p.code[i] {
+      MarkClose(_) => if mark_pc == -1 { mark_pc = i }
+      CloseTo(_) => if close_pc == -1 { close_pc = i }
       _ => ()
     }
   }
-  assert_true(ov_close_pc >= 0 && ov_setmulti_pc >= 0)
-  assert_true(ov_close_pc < ov_setmulti_pc)
+  assert_true(mark_pc >= 0 && close_pc > mark_pc)
 }
 
 ///|
@@ -497,7 +490,7 @@ test "repeat-until: close order and continue-over-local rejection" {
     Control(
       Repeat(
         None,
-        block([Decl(ConstClose, [Name(ident("h"))], [Nil(2)], 2)]),
+        block([Decl(ConstClose, Name(ident("h")), Nil(2), 2)]),
         Name(ident("h")),
         1,
       ),
@@ -545,7 +538,7 @@ test "repeat-until: close order and continue-over-local rejection" {
               2,
             ),
           ),
-          Decl(Const, [Name(ident("x"))], [Bool(true, 3)], 3),
+          Decl(Const, Name(ident("x")), Bool(true, 3), 3),
         ]),
         Name(ident("x")),
         1,
@@ -560,7 +553,7 @@ test "repeat-until: close order and continue-over-local rejection" {
       Repeat(
         None,
         block([
-          Decl(Const, [Name(ident("x"))], [Bool(false, 2)], 2),
+          Decl(Const, Name(ident("x")), Bool(false, 2), 2),
           Control(
             If(
               [
@@ -574,7 +567,7 @@ test "repeat-until: close order and continue-over-local rejection" {
               3,
             ),
           ),
-          Decl(Const, [Name(ident("x"))], [Bool(true, 4)], 4),
+          Decl(Const, Name(ident("x")), Bool(true, 4), 4),
         ]),
         Name(ident("x")),
         1,
@@ -602,13 +595,13 @@ test "repeat-until: close order and continue-over-local rejection" {
               2,
             ),
           ),
-          Decl(Const, [Name(ident("x"))], [Bool(true, 3)], 3),
+          Decl(Const, Name(ident("x")), Bool(true, 3), 3),
         ]),
         Call(
           Fn({
             params: [],
             rest: None,
-            body: block([Return([Name(ident("x"))], 4)]),
+            body: block([Return(Some(Name(ident("x"))), 4)]),
             line: 4,
           }),
           [],
@@ -626,7 +619,7 @@ test "repeat-until: close order and continue-over-local rejection" {
       Repeat(
         None,
         block([
-          Decl(Const, [Name(ident("x"))], [Bool(true, 2)], 2),
+          Decl(Const, Name(ident("x")), Bool(true, 2), 2),
           Control(
             If(
               [
@@ -640,7 +633,7 @@ test "repeat-until: close order and continue-over-local rejection" {
               3,
             ),
           ),
-          Decl(Const, [Name(ident("y"))], [Bool(false, 4)], 4),
+          Decl(Const, Name(ident("y")), Bool(false, 4), 4),
         ]),
         Name(ident("x")),
         1,
@@ -657,7 +650,7 @@ test "numeric for and generic for loops" {
   let fn_cap : @ast.Expr = Fn({
     params: [],
     rest: None,
-    body: block([Return([Name(ident("i"))], 2)]),
+    body: block([Return(Some(Name(ident("i"))), 2)]),
     line: 2,
   })
   let for_num = block([
@@ -669,13 +662,13 @@ test "numeric for and generic for loops" {
         Int(5L, 1),
         None,
         block([
-          Decl(Const, [Name(ident("f"))], [fn_cap], 2),
+          Decl(Const, Name(ident("f")), fn_cap, 2),
           Control(
             If(
               [
                 {
                   cond: Bool(false, 3),
-                  body: block([Break(None, [], 3)]),
+                  body: block([Break(None, None, 3)]),
                   line: 3,
                 },
               ],
@@ -717,21 +710,29 @@ test "numeric for and generic for loops" {
     2,
   )
 
-  // Generic for: UnpackMulti, MarkClose, Call, JumpIfNil, CloseTo(iter_base) on normal exit and break
+  // Generic for: single iterator reg, MarkIterClose, Call, JumpIfNil, CloseTo(iter_reg) on normal exit and break
   let for_in = block([
-    Decl(Const, [Name(ident("iter"))], [Nil(1)], 1),
+    Decl(Const, Name(ident("iter")), Nil(1), 1),
     Control(
       ForIn(
         None,
-        [Name(ident("k")), Name(ident("v"))],
-        Call(Name(ident("iter")), [], 2),
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("k")), default: None, line: 2, },
+            { key: Pos(1), target: Name(ident("v")), default: None, line: 2, },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Name(ident("iter")),
         block([
           Control(
             If(
               [
                 {
                   cond: Bool(false, 3),
-                  body: block([Break(None, [], 3)]),
+                  body: block([Break(None, None, 3)]),
                   line: 3,
                 },
               ],
@@ -749,7 +750,7 @@ test "numeric for and generic for loops" {
   assert_true(
     has_op(gp.code, fn(op) {
       match op {
-        UnpackMulti(1, 1, 2) => true
+        MarkIterClose(1) => true
         _ => false
       }
     }),
@@ -757,7 +758,7 @@ test "numeric for and generic for loops" {
   assert_true(
     has_op(gp.code, fn(op) {
       match op {
-        MarkClose(2) => true
+        Call(_, 0, _) => true
         _ => false
       }
     }),
@@ -772,14 +773,22 @@ test "numeric for and generic for loops" {
     }),
     2,
   )
-  // Duplicate generic for targets rejected
+  // Duplicate generic for pattern targets rejected
   compile_expect_err(
     block([
-      Decl(Const, [Name(ident("iter"))], [Nil(1)], 1),
+      Decl(Const, Name(ident("iter")), Nil(1), 1),
       Control(
         ForIn(
           None,
-          [Name(ident("k")), Name(ident("k"))],
+          Pattern({
+            fields: [
+              { key: Pos(0), target: Name(ident("k")), default: None, line: 2, },
+              { key: Pos(1), target: Name(ident("k")), default: None, line: 2, },
+            ],
+            rest: None,
+            pos_count: 2,
+            line: 2,
+          }),
           Name(ident("iter")),
           block([]),
           2,
@@ -814,7 +823,10 @@ test "labels: nested duplicate, sequential reuse, continue on do, cross-fn" {
     "continue requires a loop",
   )
   // Unknown label rejected
-  compile_expect_err(block([Break(Some("nope"), [], 1)]), "no target for break")
+  compile_expect_err(
+    block([Break(Some("nope"), None, 1)]),
+    "no target for break",
+  )
   // Jump across fn boundary rejected
   compile_expect_err(
     block([
@@ -825,15 +837,13 @@ test "labels: nested duplicate, sequential reuse, continue on do, cross-fn" {
           block([
             Decl(
               Const,
-              [Name(ident("f"))],
-              [
-                Fn({
-                  params: [],
-                  rest: None,
-                  body: block([Break(Some("W"), [], 2)]),
-                  line: 2,
-                }),
-              ],
+              Name(ident("f")),
+              Fn({
+                params: [],
+                rest: None,
+                body: block([Break(Some("W"), None, 2)]),
+                line: 2,
+              }),
               2,
             ),
           ]),
@@ -847,11 +857,11 @@ test "labels: nested duplicate, sequential reuse, continue on do, cross-fn" {
 
 ///|
 test "tables, assignments, duplicate destinations, TableRest, update, short-circuit" {
-  // Table literal with Named, Computed, Spread, trailing Call (multi) vs Paren (single)
+  // Table literal with Named, Computed, Spread, and trailing Call (single TablePush)
   let t1 = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
+    Decl(Const, Name(ident("f")), Nil(1), 1),
     Return(
-      [
+      Some(
         Table(
           [
             Named("k", Int(1L, 2), 2),
@@ -861,7 +871,7 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
           ],
           2,
         ),
-      ],
+      ),
       2,
     ),
   ])
@@ -886,73 +896,37 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   assert_true(
     has_op(p1.code, fn(op) {
       match op {
-        TableAppendMulti(_, _, _) => true
-        _ => false
-      }
-    }),
-  )
-
-  // Trailing Paren call uses TablePush, NOT TableAppendMulti
-  let t2 = block([
-    Decl(Const, [Name(ident("f"))], [Nil(1)], 1),
-    Return(
-      [Table([Positional(Paren(Call(Name(ident("f")), [], 2), 2), 2)], 2)],
-      2,
-    ),
-  ])
-  let p2 = @compiler.compile(t2, "tbl_paren.zua")
-  check_proto_invariants(p2)
-  assert_true(
-    has_op(p2.code, fn(op) {
-      match op {
         TablePush(_, _, _) => true
         _ => false
       }
     }),
   )
-  assert_true(
-    !has_op(p2.code, fn(op) {
-      match op {
-        TableAppendMulti(_, _, _) => true
-        _ => false
-      }
-    }),
-  )
 
-  // Duplicate destinations: x, x | {:x, y: x} | a.k, a.k
+  // Duplicate destinations inside pattern: {:x, y: x} | {a.k, a.k}
   compile_expect_err(
     block([
-      Decl(Local, [Name(ident("x"))], [Int(1L, 1)], 1),
-      Assign([Name(ident("x")), Name(ident("x"))], [Int(1L, 2), Int(2L, 2)], 2),
-    ]),
-    "duplicate destination",
-  )
-  compile_expect_err(
-    block([
-      Decl(Local, [Name(ident("x"))], [Int(1L, 1)], 1),
+      Decl(Local, Name(ident("x")), Int(1L, 1), 1),
       Assign(
-        [
-          Pattern({
-            fields: [
-              {
-                key: Named("x"),
-                target: Name(ident("x")),
-                default: None,
-                line: 2,
-              },
-              {
-                key: Named("y"),
-                target: Name(ident("x")),
-                default: None,
-                line: 2,
-              },
-            ],
-            rest: None,
-            pos_count: 0,
-            line: 2,
-          }),
-        ],
-        [Table([], 2)],
+        Pattern({
+          fields: [
+            {
+              key: Named("x"),
+              target: Name(ident("x")),
+              default: None,
+              line: 2,
+            },
+            {
+              key: Named("y"),
+              target: Name(ident("x")),
+              default: None,
+              line: 2,
+            },
+          ],
+          rest: None,
+          pos_count: 0,
+          line: 2,
+        }),
+        Table([], 2),
         2,
       ),
     ]),
@@ -960,28 +934,58 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   )
   compile_expect_err(
     block([
-      Decl(Local, [Name(ident("a"))], [Table([], 1)], 1),
+      Decl(Local, Name(ident("a")), Table([], 1), 1),
       Assign(
-        [
-          Index(Name(ident("a")), Str(b"k", 2), 2),
-          Index(Name(ident("a")), Str(b"k", 2), 2),
-        ],
-        [Int(1L, 2), Int(2L, 2)],
+        Pattern({
+          fields: [
+            {
+              key: Pos(0),
+              target: Index(Name(ident("a")), Str(b"k", 2), 2),
+              default: None,
+              line: 2,
+            },
+            {
+              key: Pos(1),
+              target: Index(Name(ident("a")), Str(b"k", 2), 2),
+              default: None,
+              line: 2,
+            },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Table([], 2),
         2,
       ),
     ]),
     "duplicate destination",
   )
-  // a[0], a["0"] allowed (different literal types)
+  // {a[0], a["0"]} allowed (different literal types)
   let ok_idx = @compiler.compile(
     block([
-      Decl(Local, [Name(ident("a"))], [Table([], 1)], 1),
+      Decl(Local, Name(ident("a")), Table([], 1), 1),
       Assign(
-        [
-          Index(Name(ident("a")), Int(0L, 2), 2),
-          Index(Name(ident("a")), Str(b"0", 2), 2),
-        ],
-        [Int(1L, 2), Int(2L, 2)],
+        Pattern({
+          fields: [
+            {
+              key: Pos(0),
+              target: Index(Name(ident("a")), Int(0L, 2), 2),
+              default: None,
+              line: 2,
+            },
+            {
+              key: Pos(1),
+              target: Index(Name(ident("a")), Str(b"0", 2), 2),
+              default: None,
+              line: 2,
+            },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Table([Positional(Int(1L, 2), 2), Positional(Int(2L, 2), 2)], 2),
         2,
       ),
     ]),
@@ -989,12 +993,24 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   )
   check_proto_invariants(ok_idx)
 
-  // R->L write order: a, b = 1, 2 writes b (reg 1) before a (reg 0)
+  // R->L write order in destructuring assign: {a, b} = {1, 2} writes b (reg 1) before a (reg 0)
   let rev_assign = @compiler.compile(
     block([
-      Decl(Local, [Name(ident("a"))], [Int(0L, 1)], 1),
-      Decl(Local, [Name(ident("b"))], [Int(0L, 1)], 1),
-      Assign([Name(ident("a")), Name(ident("b"))], [Int(1L, 2), Int(2L, 2)], 2),
+      Decl(Local, Name(ident("a")), Int(0L, 1), 1),
+      Decl(Local, Name(ident("b")), Int(0L, 1), 1),
+      Assign(
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("a")), default: None, line: 2, },
+            { key: Pos(1), target: Name(ident("b")), default: None, line: 2, },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Table([Positional(Int(1L, 2), 2), Positional(Int(2L, 2), 2)], 2),
+        2,
+      ),
     ]),
     "rev.zua",
   )
@@ -1013,37 +1029,30 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   // TableRest records consumed named keys (including _)
   let rest_decl = @compiler.compile(
     block([
-      Decl(Const, [Name(ident("t"))], [Table([], 1)], 1),
+      Decl(Const, Name(ident("t")), Table([], 1), 1),
       Decl(
         Const,
-        [
-          Pattern({
-            fields: [
-              {
-                key: Pos(0),
-                target: Name(ident("p0")),
-                default: None,
-                line: 2,
-              },
-              {
-                key: Named("foo"),
-                target: Name(ident("_")),
-                default: None,
-                line: 2,
-              },
-              {
-                key: Named("bar"),
-                target: Name(ident("b")),
-                default: None,
-                line: 2,
-              },
-            ],
-            rest: Some(Name(ident("rest"))),
-            pos_count: 1,
-            line: 2,
-          }),
-        ],
-        [Name(ident("t"))],
+        Pattern({
+          fields: [
+            { key: Pos(0), target: Name(ident("p0")), default: None, line: 2, },
+            {
+              key: Named("foo"),
+              target: Name(ident("_")),
+              default: None,
+              line: 2,
+            },
+            {
+              key: Named("bar"),
+              target: Name(ident("b")),
+              default: None,
+              line: 2,
+            },
+          ],
+          rest: Some(Name(ident("rest"))),
+          pos_count: 1,
+          line: 2,
+        }),
+        Name(ident("t")),
         2,
       ),
     ]),
@@ -1071,8 +1080,8 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   // Compound update a[k] += 1: 1 GetTable, 1 Add, 1 SetTable
   let upd = @compiler.compile(
     block([
-      Decl(Local, [Name(ident("a"))], [Table([], 1)], 1),
-      Decl(Local, [Name(ident("k"))], [Int(0L, 1)], 1),
+      Decl(Local, Name(ident("a")), Table([], 1), 1),
+      Decl(Local, Name(ident("k")), Int(0L, 1), 1),
       Update(Index(Name(ident("a")), Name(ident("k")), 2), Add, Int(1L, 2), 2),
     ]),
     "upd.zua",
@@ -1109,13 +1118,18 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   // Short-circuit and / or
   let sc = @compiler.compile(
     block([
-      Decl(Const, [Name(ident("a"))], [Bool(true, 1)], 1),
-      Decl(Const, [Name(ident("b"))], [Bool(false, 1)], 1),
+      Decl(Const, Name(ident("a")), Bool(true, 1), 1),
+      Decl(Const, Name(ident("b")), Bool(false, 1), 1),
       Return(
-        [
-          Binary(And, Name(ident("a")), Name(ident("b")), 2),
-          Binary(Or, Name(ident("a")), Name(ident("b")), 2),
-        ],
+        Some(
+          Table(
+            [
+              Positional(Binary(And, Name(ident("a")), Name(ident("b")), 2), 2),
+              Positional(Binary(Or, Name(ident("a")), Name(ident("b")), 2), 2),
+            ],
+            2,
+          ),
+        ),
         2,
       ),
     ]),

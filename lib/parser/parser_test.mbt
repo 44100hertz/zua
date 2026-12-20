@@ -38,34 +38,34 @@ test "empty chunk and literals" {
   let empty = @parser.parse([tok(Eof)])
   assert_eq(empty.stmts.length(), 0)
 
-  let b = @parser.parse([
-    tok(Return),
-    tok(Nil),
-    tok(Comma),
-    tok(True),
-    tok(Comma),
-    tok(False),
-    tok(Comma),
-    iv(42L),
-    tok(Comma),
-    fv(3.5),
-    tok(Comma),
-    sv("hi"),
-    tok(Semi),
-    tok(Eof),
-  ])
+  let b = @parser.parse([tok(Return), iv(42L), tok(Semi), tok(Eof)])
   assert_eq(b.stmts.length(), 1)
   match b.stmts[0] {
-    Return(values, 1) => {
-      assert_eq(values.length(), 6)
-      assert_eq(values[0], @ast.Expr::Nil(1))
-      assert_eq(values[1], @ast.Expr::Bool(true, 1))
-      assert_eq(values[2], @ast.Expr::Bool(false, 1))
-      assert_eq(values[3], @ast.Expr::Int(42L, 1))
-      assert_eq(values[4], @ast.Expr::Float(3.5, 1))
-      assert_eq(values[5], @ast.Expr::Str(@utf8.encode("hi"), 1))
+    Return(Some(Int(42L, 1)), 1) => ()
+    _ => abort("expected Return 42")
+  }
+
+  let lits : Array[(@token.Token, @ast.Expr)] = [
+    (tok(Nil), @ast.Expr::Nil(1)),
+    (tok(True), @ast.Expr::Bool(true, 1)),
+    (tok(False), @ast.Expr::Bool(false, 1)),
+    (iv(42L), @ast.Expr::Int(42L, 1)),
+    (fv(3.5), @ast.Expr::Float(3.5, 1)),
+    (sv("hi"), @ast.Expr::Str(@utf8.encode("hi"), 1)),
+  ]
+  for pair in lits {
+    let (lit_tok, expected_expr) = pair
+    let blk = @parser.parse([tok(Return), lit_tok, tok(Eof)])
+    match blk.stmts[0] {
+      Return(Some(e), 1) => assert_eq(e, expected_expr)
+      _ => abort("expected Return")
     }
-    _ => abort("expected Return")
+  }
+
+  let bare = @parser.parse([tok(Return), tok(Eof)])
+  match bare.stmts[0] {
+    Return(None, 1) => ()
+    _ => abort("expected bare Return")
   }
 }
 
@@ -104,7 +104,7 @@ test "binary precedence and associativity" {
     tok(Eof),
   ])
   let expr = match b.stmts[0] {
-    Return([e], _) => e
+    Return(Some(e), _) => e
     _ => abort("expected single return expr")
   }
   fn n(s : String) -> @ast.Expr {
@@ -129,9 +129,10 @@ test "binary precedence and associativity" {
 
 ///|
 test "unary operators and power precedence" {
-  // return -x ^ 2, 2 ^ -3, not a and b, #t + 1, ~x & y
+  // return {-x ^ 2, 2 ^ -3, not a and b, #t + 1, ~x & y}
   let b = @parser.parse([
     tok(Return),
+    tok(LBrace),
     tok(Minus),
     nm("x"),
     tok(Caret),
@@ -156,10 +157,25 @@ test "unary operators and power precedence" {
     nm("x"),
     tok(Amp),
     nm("y"),
+    tok(RBrace),
     tok(Eof),
   ])
   match b.stmts[0] {
-    Return([e0, e1, e2, e3, e4], _) => {
+    Return(
+      Some(
+        Table(
+          [
+            Positional(e0, _),
+            Positional(e1, _),
+            Positional(e2, _),
+            Positional(e3, _),
+            Positional(e4, _),
+          ],
+          _,
+        ),
+      ),
+      _,
+    ) => {
       // -x ^ 2 == -(x ^ 2)
       assert_eq(
         e0,
@@ -215,15 +231,16 @@ test "unary operators and power precedence" {
         ),
       )
     }
-    _ => abort("expected Return with 5 exprs")
+    _ => abort("expected Return with table of 5 exprs")
   }
 }
 
 ///|
 test "remaining binary operators" {
-  // return a != b, a < b, a <= b, a > b, a >= b, a >> b, a - b, a / b, a // b, a % b
+  // return {a != b, a < b, a <= b, a > b, a >= b, a >> b, a - b, a / b, a // b, a % b}
   let b = @parser.parse([
     tok(Return),
+    tok(LBrace),
     nm("a"),
     tok(BangEq),
     nm("b"),
@@ -263,10 +280,11 @@ test "remaining binary operators" {
     nm("a"),
     tok(Percent),
     nm("b"),
+    tok(RBrace),
     tok(Eof),
   ])
   match b.stmts[0] {
-    Return(vs, _) => {
+    Return(Some(Table(vs, _)), _) => {
       assert_eq(vs.length(), 10)
       let ops : Array[@ast.BinOp] = [
         Ne,
@@ -282,12 +300,12 @@ test "remaining binary operators" {
       ]
       for i = 0; i < ops.length(); i = i + 1 {
         match vs[i] {
-          Binary(op, _, _, _) => assert_eq(op, ops[i])
-          _ => abort("expected Binary")
+          Positional(Binary(op, _, _, _), _) => assert_eq(op, ops[i])
+          _ => abort("expected Positional Binary")
         }
       }
     }
-    _ => abort("expected Return")
+    _ => abort("expected Return Table")
   }
 }
 
@@ -329,7 +347,7 @@ test "tables, args, paren preservation, dot index utf8" {
     tok(Eof),
   ])
   match b.stmts[0] {
-    Return([Table(fields, _)], _) => {
+    Return(Some(Table(fields, _)), _) => {
       assert_eq(fields.length(), 6)
       assert_eq(
         fields[0],
@@ -383,7 +401,7 @@ test "declarations and contextual modifiers" {
   // const close h = res
   // const rec = 1
   // const close = api.close
-  // local a, b = 1, 2
+  // local a = 1
   let b = @parser.parse([
     tok(Const, line=1),
     nm("rec", line=1),
@@ -421,17 +439,13 @@ test "declarations and contextual modifiers" {
     nm("close", line=4),
     tok(Local, line=5),
     nm("a", line=5),
-    tok(Comma, line=5),
-    nm("b", line=5),
     tok(Assign, line=5),
     iv(1L, line=5),
-    tok(Comma, line=5),
-    iv(2L, line=5),
     tok(Eof, line=5),
   ])
   assert_eq(b.stmts.length(), 5)
   match b.stmts[0] {
-    Decl(ConstRec, [Name(id)], [Fn(f)], 1) => {
+    Decl(ConstRec, Name(id), Fn(f), 1) => {
       assert_eq(id.name, "sum")
       assert_eq(f.params.length(), 2)
       assert_eq(f.params[0].name.name, "n")
@@ -440,25 +454,25 @@ test "declarations and contextual modifiers" {
       assert_eq(f.params[1].default, Some(@ast.Expr::Int(0L, 1)))
       assert_eq(f.rest, Some({ name: "rest", line: 1, }))
       match f.body.stmts {
-        [Yield([Name(y)], 1)] => assert_eq(y.name, "acc")
+        [Yield(Name(y), 1)] => assert_eq(y.name, "acc")
         _ => abort("expected Yield acc")
       }
     }
     _ => abort("expected ConstRec")
   }
   match b.stmts[1] {
-    Decl(ConstClose, [Name(id)], [Name(v)], 2) => {
+    Decl(ConstClose, Name(id), Name(v), 2) => {
       assert_eq(id.name, "h")
       assert_eq(v.name, "res")
     }
     _ => abort("expected ConstClose")
   }
   match b.stmts[2] {
-    Decl(Const, [Name(id)], [Int(1L, 3)], 3) => assert_eq(id.name, "rec")
+    Decl(Const, Name(id), Int(1L, 3), 3) => assert_eq(id.name, "rec")
     _ => abort("expected ordinary Const rec")
   }
   match b.stmts[3] {
-    Decl(Const, [Name(id)], [Index(Name(api), Str(k, 4), 4)], 4) => {
+    Decl(Const, Name(id), Index(Name(api), Str(k, 4), 4), 4) => {
       assert_eq(id.name, "close")
       assert_eq(api.name, "api")
       assert_eq(k, @utf8.encode("close"))
@@ -466,10 +480,7 @@ test "declarations and contextual modifiers" {
     _ => abort("expected ordinary Const close")
   }
   match b.stmts[4] {
-    Decl(Local, [Name(a), Name(b)], [Int(1L, 5), Int(2L, 5)], 5) => {
-      assert_eq(a.name, "a")
-      assert_eq(b.name, "b")
-    }
+    Decl(Local, Name(a), Int(1L, 5), 5) => assert_eq(a.name, "a")
     _ => abort("expected Local")
   }
 }
@@ -523,7 +534,7 @@ test "patterns in declarations and destructuring assignments" {
   ])
   assert_eq(b.stmts.length(), 2)
   match b.stmts[0] {
-    Decl(Const, [Pattern(p)], [Name(obj)], 1) => {
+    Decl(Const, Pattern(p), Name(obj), 1) => {
       assert_eq(obj.name, "obj")
       assert_eq(p.pos_count, 2)
       assert_eq(p.fields.length(), 4)
@@ -540,7 +551,7 @@ test "patterns in declarations and destructuring assignments" {
     _ => abort("expected Decl Pattern")
   }
   match b.stmts[1] {
-    Assign([Pattern(p)], [Name(src)], 2) => {
+    Assign(Pattern(p), Name(src), 2) => {
       assert_eq(src.name, "src")
       assert_eq(p.pos_count, 1)
       assert_eq(p.fields.length(), 2)
@@ -629,9 +640,9 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
     tok(Eof),
   ])
   match r.stmts {
-    [Decl(Const, _, [Control(Repeat(None, body, cond, _))], _)] => {
+    [Decl(Const, _, Control(Repeat(None, body, cond, _)), _)] => {
       match body.stmts {
-        [Break(None, [Int(1L, _)], _)] => ()
+        [Break(None, Some(Int(1L, _)), _)] => ()
         _ => abort("expected Break 1")
       }
       assert_eq(
@@ -705,11 +716,12 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
                 _ => abort("expected Continue")
               }
               match branches[1].body.stmts {
-                [Break(Some("outer"), [Name(v)], _)] => assert_eq(v.name, "n")
+                [Break(Some("outer"), Some(Name(v)), _)] =>
+                  assert_eq(v.name, "n")
                 _ => abort("expected Break @outer n")
               }
               match else_body.stmts {
-                [Break(None, [Control(Do(Some("lbl"), _, _))], _)] => ()
+                [Break(None, Some(Control(Do(Some("lbl"), _, _))), _)] => ()
                 _ => abort("expected Break with labeled do expr")
               }
             }
@@ -721,7 +733,7 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
     _ => abort("expected labeled Do")
   }
 
-  // @w: while cond do for a, {b} in iter do continue @w end end
+  // @w: while cond do for {a, b} in iter do continue @w end end
   let w = @parser.parse([
     tok(At),
     nm("w"),
@@ -730,9 +742,9 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
     nm("cond"),
     tok(Do),
     tok(For),
+    tok(LBrace),
     nm("a"),
     tok(Comma),
-    tok(LBrace),
     nm("b"),
     tok(RBrace),
     tok(In),
@@ -748,8 +760,8 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
   match w.stmts {
     [Control(While(Some("w"), Name(_), wb, _))] =>
       match wb.stmts {
-        [Control(ForIn(None, targets, Name(_), fb, _))] => {
-          assert_eq(targets.length(), 2)
+        [Control(ForIn(None, Pattern(p), Name(_), fb, _))] => {
+          assert_eq(p.pos_count, 2)
           match fb.stmts {
             [Continue(Some("w"), _)] => ()
             _ => abort("expected Continue @w")
@@ -762,11 +774,11 @@ test "control constructs, labels, greedy until, break labelref vs labeldef" {
 }
 
 ///|
-test "return exprlist across newline and greedy suffix" {
+test "return expr across newline and greedy suffix" {
   // return\n 1
   let r = @parser.parse([tok(Return, line=1), iv(1L, line=2), tok(Eof, line=2)])
   match r.stmts {
-    [Return([Int(1L, 2)], 1)] => ()
+    [Return(Some(Int(1L, 2)), 1)] => ()
     _ => abort("expected Return 1 across newline")
   }
   // x = f\n (g)()
@@ -784,8 +796,8 @@ test "return exprlist across newline and greedy suffix" {
   match g.stmts {
     [
       Assign(
-        [Name(_)],
-        [Call(Call(Name(f), [Positional(Name(g_id), 2)], 2), [], 2)],
+        Name(_),
+        Call(Call(Name(f), [Positional(Name(g_id), 2)], 2), [], 2),
         1,
       ),
     ] => {
@@ -1040,6 +1052,59 @@ test "rejected syntax cases" {
   let _ = expect_err([tok(Break), tok(At), tok(Eof)])
   // 1 + 2 as statement
   let _ = expect_err([iv(1L), tok(Plus), iv(2L), tok(Eof)])
+  // local a, b = 1, 2
+  let _ = expect_err([
+    tok(Local),
+    nm("a"),
+    tok(Comma),
+    nm("b"),
+    tok(Assign),
+    iv(1L),
+    tok(Comma),
+    iv(2L),
+    tok(Eof),
+  ])
+  // const a, b = 1, 2
+  let _ = expect_err([
+    tok(Const),
+    nm("a"),
+    tok(Comma),
+    nm("b"),
+    tok(Assign),
+    iv(1L),
+    tok(Comma),
+    iv(2L),
+    tok(Eof),
+  ])
+  // a, b = 1, 2
+  let _ = expect_err([
+    nm("a"),
+    tok(Comma),
+    nm("b"),
+    tok(Assign),
+    iv(1L),
+    tok(Comma),
+    iv(2L),
+    tok(Eof),
+  ])
+  // for a, b in iter do end
+  let _ = expect_err([
+    tok(For),
+    nm("a"),
+    tok(Comma),
+    nm("b"),
+    tok(In),
+    nm("iter"),
+    tok(Do),
+    tok(End),
+    tok(Eof),
+  ])
+  // return 1, 2
+  let _ = expect_err([tok(Return), iv(1L), tok(Comma), iv(2L), tok(Eof)])
+  // => 1, 2
+  let _ = expect_err([tok(FatArrow), iv(1L), tok(Comma), iv(2L), tok(Eof)])
+  // break 1, 2
+  let _ = expect_err([tok(Break), iv(1L), tok(Comma), iv(2L), tok(Eof)])
 }
 
 ///|

@@ -26,7 +26,7 @@ fn extract_positional_only(
         }
       }
       let span = tbl.raw_span()
-      if span > MAX_UNPACK {
+      if span > MAX_SPREAD_ARGS {
         raise err_str("too many arguments")
       }
       if @int64.MAX_VALUE - base_len < span {
@@ -54,7 +54,7 @@ fn VM::make_fixed_fn(
   self : VM,
   name : String,
   params : Array[String],
-  f : (VM, Array[Value]) -> Array[Value] raise ZuaErr,
+  f : (VM, Array[Value]) -> Value raise ZuaErr,
 ) -> ZNativeFn {
   let param_names = params.map(fn(p) { @utf8.encode(p) })
   {
@@ -74,7 +74,7 @@ fn VM::make_fixed_fn(
 fn VM::make_pos_var_fn(
   self : VM,
   name : String,
-  f : (VM, Array[Value]) -> Array[Value] raise ZuaErr,
+  f : (VM, Array[Value]) -> Value raise ZuaErr,
 ) -> ZNativeFn {
   {
     id: self.fresh_id(),
@@ -98,23 +98,22 @@ fn VM::init_builtins(self : VM) -> Unit {
     raise ZuaErr(args[0])
   })
   let type_fn = self.make_fixed_fn("type", ["value"], (_vm, args) => {
-    [Value::Str(@utf8.encode(type_name(args[0])))]
+    Value::Str(@utf8.encode(type_name(args[0])))
   })
   let tostring_fn = self.make_fixed_fn("tostring", ["value"], (vm, args) => {
     let v = args[0]
     match get_metamethod(v, "__tostring") {
-      Nil => [Value::Str(@utf8.encode(format_value(v)))]
+      Nil => Value::Str(@utf8.encode(format_value(v)))
       mm => {
         let res = vm.call_sync(mm, [v], None)
-        let first = if res.length() > 0 { res[0] } else { Value::Nil }
-        match first {
-          Str(_) => [first]
+        match res {
+          Str(_) => res
           _ => raise err_str("'__tostring' must return a string")
         }
       }
     }
   })
-  // `pcall` is dispatched directly by VM::call_value / call_sync when id == vm.pcall_id
+  // `pcall` is dispatched directly by VM::dispatch_call when id == vm.pcall_id
   // so it pushes an `is_pcall` frame on the active coroutine stack and supports yielding.
   let pcall_id = self.fresh_id()
   let pcall_fn : ZNativeFn = {
@@ -132,13 +131,9 @@ fn VM::init_builtins(self : VM) -> Unit {
       )
       try {
         let res = vm.call_sync(bound[0], [], rest)
-        let out : Array[Value] = [Value::Bool(true)]
-        for i = 0; i < res.length(); i = i + 1 {
-          out.push(res[i])
-        }
-        out
+        vm.make_pair(Value::Bool(true), res)
       } catch {
-        ZuaErr(e) => [Value::Bool(false), e]
+        ZuaErr(e) => vm.make_pair(Value::Bool(false), e)
       }
     },
   }
@@ -165,7 +160,7 @@ fn VM::init_builtins(self : VM) -> Unit {
           ")",
         )
     }
-    [Value::Table(tbl)]
+    Value::Table(tbl)
   })
   self.require_fn = Value::NativeFn(require_fn)
   self.error_fn = Value::NativeFn(error_fn)
@@ -179,7 +174,7 @@ fn VM::init_builtins(self : VM) -> Unit {
 ///|
 /// Execute `require(name)` per Zua spec:
 /// Always calls `host.resolve_module(name)` before consulting cache.
-pub fn VM::do_require(self : VM, name_val : Value) -> Array[Value] raise ZuaErr {
+pub fn VM::do_require(self : VM, name_val : Value) -> Value raise ZuaErr {
   let name = match name_val {
     Str(b) => bytes_to_string_lossy(b)
     _ => raise err_str("expected module name")
@@ -188,7 +183,7 @@ pub fn VM::do_require(self : VM, name_val : Value) -> Array[Value] raise ZuaErr 
     Denied(_msg) => raise err_str("module not authorized: " + name)
     Std(std_name) =>
       match self.std_libs.get(std_name) {
-        Some(tbl) => [Value::Table(tbl)]
+        Some(tbl) => Value::Table(tbl)
         None => raise err_str("module not authorized: " + name)
       }
     Authorized(cache_id, load_source) => {
@@ -196,11 +191,11 @@ pub fn VM::do_require(self : VM, name_val : Value) -> Array[Value] raise ZuaErr 
         raise err_str("cyclic import: " + name)
       }
       match self.module_cache.get(cache_id) {
-        Some(cached) => return cached.copy()
+        Some(cached) => return cached
         None => ()
       }
       self.loading[cache_id] = true
-      let results = try {
+      let result = try {
         let source = load_source()
         let proto = (self.host.compile_source)(cache_id, source)
         let closure : ZClosure = {
@@ -209,8 +204,7 @@ pub fn VM::do_require(self : VM, name_val : Value) -> Array[Value] raise ZuaErr 
           upvals: [],
           require_fn: self.require_fn,
         }
-        let res = self.call_sync(Value::Closure(closure), [], None)
-        trim_nils(res)
+        self.call_sync(Value::Closure(closure), [], None)
       } catch {
         ZuaErr(e) => {
           self.loading.remove(cache_id)
@@ -218,8 +212,8 @@ pub fn VM::do_require(self : VM, name_val : Value) -> Array[Value] raise ZuaErr 
         }
       }
       self.loading.remove(cache_id)
-      self.module_cache[cache_id] = results
-      results.copy()
+      self.module_cache[cache_id] = result
+      result
     }
   }
 }
@@ -239,35 +233,10 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
       buf.write_string(parts[i])
     }
     (vm.host.print_line)(buf.to_string())
-    []
+    Value::Nil
   })
   io_tbl.raw_set_str("print", Value::NativeFn(print_fn))
   self.std_libs["std.io"] = io_tbl
-
-  // std.table
-  let table_tbl = self.new_table()
-  let unpack_fn = self.make_fixed_fn("unpack", ["t"], (_vm, args) => {
-    let tbl = match args[0] {
-      Table(t) => t
-      _ =>
-        raise err_str(
-          "bad argument #1 to 'unpack' (table expected, got " +
-          type_name(args[0]) +
-          ")",
-        )
-    }
-    let span = tbl.raw_span()
-    if span > MAX_UNPACK {
-      raise err_str("too many results to unpack")
-    }
-    let out : Array[Value] = []
-    for i = 0L; i < span; i = i + 1L {
-      out.push(tbl.raw_get(Value::Int(i)))
-    }
-    out
-  })
-  table_tbl.raw_set_str("unpack", Value::NativeFn(unpack_fn))
-  self.std_libs["std.table"] = table_tbl
 
   // std.math
   let math_tbl = self.new_table()
@@ -295,8 +264,8 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     Value::NativeFn(
       self.make_fixed_fn("abs", ["x"], (_vm, args) => {
         match args[0] {
-          Int(i) => [Value::Int(if i < 0L { 0L - i } else { i })]
-          Float(f) => [Value::Float(f.abs())]
+          Int(i) => Value::Int(if i < 0L { 0L - i } else { i })
+          Float(f) => Value::Float(f.abs())
           _ => raise err_str("bad argument #1 to 'abs' (number expected)")
         }
       }),
@@ -307,12 +276,12 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     Value::NativeFn(
       self.make_fixed_fn("floor", ["x"], (_vm, args) => {
         match args[0] {
-          Int(i) => [Value::Int(i)]
+          Int(i) => Value::Int(i)
           Float(f) => {
             let fl = f.floor()
             match float_to_int64_exact(fl) {
-              Some(i) => [Value::Int(i)]
-              None => [Value::Float(fl)]
+              Some(i) => Value::Int(i)
+              None => Value::Float(fl)
             }
           }
           _ => raise err_str("bad argument #1 to 'floor' (number expected)")
@@ -325,12 +294,12 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     Value::NativeFn(
       self.make_fixed_fn("ceil", ["x"], (_vm, args) => {
         match args[0] {
-          Int(i) => [Value::Int(i)]
+          Int(i) => Value::Int(i)
           Float(f) => {
             let cl = f.ceil()
             match float_to_int64_exact(cl) {
-              Some(i) => [Value::Int(i)]
-              None => [Value::Float(cl)]
+              Some(i) => Value::Int(i)
+              None => Value::Float(cl)
             }
           }
           _ => raise err_str("bad argument #1 to 'ceil' (number expected)")
@@ -342,7 +311,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "sqrt",
     Value::NativeFn(
       self.make_fixed_fn("sqrt", ["x"], (_vm, args) => {
-        [Value::Float(expect_num("sqrt", args[0]).sqrt())]
+        Value::Float(expect_num("sqrt", args[0]).sqrt())
       }),
     ),
   )
@@ -350,7 +319,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "exp",
     Value::NativeFn(
       self.make_fixed_fn("exp", ["x"], (_vm, args) => {
-        [Value::Float(@math.exp(expect_num("exp", args[0])))]
+        Value::Float(@math.exp(expect_num("exp", args[0])))
       }),
     ),
   )
@@ -358,7 +327,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "sin",
     Value::NativeFn(
       self.make_fixed_fn("sin", ["x"], (_vm, args) => {
-        [Value::Float(@math.sin(expect_num("sin", args[0])))]
+        Value::Float(@math.sin(expect_num("sin", args[0])))
       }),
     ),
   )
@@ -366,7 +335,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "cos",
     Value::NativeFn(
       self.make_fixed_fn("cos", ["x"], (_vm, args) => {
-        [Value::Float(@math.cos(expect_num("cos", args[0])))]
+        Value::Float(@math.cos(expect_num("cos", args[0])))
       }),
     ),
   )
@@ -374,7 +343,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "tan",
     Value::NativeFn(
       self.make_fixed_fn("tan", ["x"], (_vm, args) => {
-        [Value::Float(@math.tan(expect_num("tan", args[0])))]
+        Value::Float(@math.tan(expect_num("tan", args[0])))
       }),
     ),
   )
@@ -383,9 +352,9 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     Value::NativeFn(
       self.make_fixed_fn("math.type", ["x"], (_vm, args) => {
         match args[0] {
-          Int(_) => [Value::Str(@utf8.encode("integer"))]
-          Float(_) => [Value::Str(@utf8.encode("float"))]
-          _ => [Value::Nil]
+          Int(_) => Value::Str(@utf8.encode("integer"))
+          Float(_) => Value::Str(@utf8.encode("float"))
+          _ => Value::Nil
         }
       }),
     ),
@@ -395,13 +364,13 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     Value::NativeFn(
       self.make_fixed_fn("tointeger", ["x"], (_vm, args) => {
         match args[0] {
-          Int(i) => [Value::Int(i)]
+          Int(i) => Value::Int(i)
           Float(f) =>
             match float_to_int64_exact(f) {
-              Some(i) => [Value::Int(i)]
-              None => [Value::Nil]
+              Some(i) => Value::Int(i)
+              None => Value::Nil
             }
-          _ => [Value::Nil]
+          _ => Value::Nil
         }
       }),
     ),
@@ -419,7 +388,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
             best = args[i]
           }
         }
-        [best]
+        best
       }),
     ),
   )
@@ -436,7 +405,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
             best = args[i]
           }
         }
-        [best]
+        best
       }),
     ),
   )
@@ -449,7 +418,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     match f {
       Closure(_) | NativeFn(_) => {
         let th = ZThread::new(vm.fresh_id(), Some(f))
-        [Value::Thread(th)]
+        Value::Thread(th)
       }
       _ =>
         raise err_str(
@@ -481,20 +450,13 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
             ")",
           )
       }
-      let vals = extract_positional_only([], rest)
-      match vm.resume_thread(co, vals) {
-        Ok(res) => {
-          let out : Array[Value] = [Value::Bool(true)]
-          for i = 0; i < res.length(); i = i + 1 {
-            out.push(res[i])
-          }
-          out
-        }
-        Err(e) => [Value::Bool(false), e]
+      match vm.resume_thread(co, [], rest) {
+        Ok(res) => vm.make_pair(Value::Bool(true), res)
+        Err(e) => vm.make_pair(Value::Bool(false), e)
       }
     },
   }
-  let yield_fn = self.make_pos_var_fn("coroutine.yield", (vm, args) => {
+  let yield_fn = self.make_fixed_fn("coroutine.yield", ["value"], (vm, args) => {
     if vm.current_thread.id == vm.main_thread.id {
       raise err_str("attempt to yield from outside a coroutine")
     }
@@ -502,8 +464,8 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
       raise err_str("attempt to yield across a metamethod/C-call boundary")
     }
     vm.is_yielding = true
-    vm.yield_values = trim_nils(args)
-    []
+    vm.yield_value = args[0]
+    Value::Nil
   })
   let status_fn = self.make_fixed_fn("coroutine.status", ["thread"], (_vm, args) => {
     let co = match args[0] {
@@ -521,13 +483,13 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
       Normal => "normal"
       Dead => "dead"
     }
-    [Value::Str(@utf8.encode(s))]
+    Value::Str(@utf8.encode(s))
   })
   let running_fn = self.make_fixed_fn("coroutine.running", [], (vm, _args) => {
-    [
+    vm.make_pair(
       Value::Thread(vm.current_thread),
       Value::Bool(vm.current_thread.id == vm.main_thread.id),
-    ]
+    )
   })
   let close_fn = self.make_fixed_fn("coroutine.close", ["thread"], (vm, args) => {
     let co = match args[0] {
@@ -540,8 +502,8 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
         )
     }
     match vm.close_thread(co) {
-      None => [Value::Bool(true), Value::Nil]
-      Some(err) => [Value::Bool(false), err]
+      None => vm.make_pair(Value::Bool(true), Value::Nil)
+      Some(err) => vm.make_pair(Value::Bool(false), err)
     }
   })
   let wrap_fn = self.make_fixed_fn("coroutine.wrap", ["f"], (vm, args) => {
@@ -555,18 +517,24 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
           ")",
         )
     }
-    let wrapper = vm.make_pos_var_fn("coroutine.wrapped", (vm2, wargs) => {
-      match vm2.resume_thread(co, wargs) {
-        Ok(res) => res
-        Err(e) =>
-          // Lua 5.5: coroutine.wrap closes the coroutine on error and re-raises
-          match vm2.close_thread(co) {
-            Some(final_err) => raise ZuaErr(final_err)
-            None => raise ZuaErr(e)
-          }
-      }
-    })
-    [Value::NativeFn(wrapper)]
+    let wrapper : ZNativeFn = {
+      id: vm.fresh_id(),
+      name: "coroutine.wrapped",
+      param_names: [],
+      has_rest: true,
+      func: (vm2, wpos, wtbl) => {
+        match vm2.resume_thread(co, wpos, wtbl) {
+          Ok(res) => res
+          Err(e) =>
+            // Lua 5.5: coroutine.wrap closes the coroutine on error and re-raises
+            match vm2.close_thread(co) {
+              Some(final_err) => raise ZuaErr(final_err)
+              None => raise ZuaErr(e)
+            }
+        }
+      },
+    }
+    Value::NativeFn(wrapper)
   })
   co_tbl.raw_set_str("create", Value::NativeFn(create_fn))
   co_tbl.raw_set_str("resume", Value::NativeFn(resume_fn))

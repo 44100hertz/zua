@@ -24,8 +24,9 @@ class Modules(ZuaCase):
             return {value: base + 35, label: "ok"}
         ''')
         result = self.run_zua('''
+            const {:print} = require("std.io")
             const {:value, :label} = require("lib")
-            => value, label
+            print(value, label)
         ''', '--module', f'lib={lib}', '--module', f'helper={helper}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '42\tok\n')
@@ -52,17 +53,18 @@ class Modules(ZuaCase):
     def test_shared_mutable_exports_via_two_names(self):
         path = self.write_module('shared.zua', 'return {count: 0}')
         result = self.run_zua('''
+            const {:print} = require("std.io")
             const first = require("first")
             const second = require("second")
             first.count += 1
             const again = require("first")
-            => second.count, first == second, first == again
+            print(second.count, first == second, first == again)
         ''', '--module', f'first={path}', '--module', f'second={path}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '1\ttrue\ttrue\n')
         self.assertEqual(result.stderr, '')
 
-    def test_zero_false_and_multiple_results_are_cached(self):
+    def test_zero_false_and_table_results_are_cached(self):
         state = self.write_module('state.zua', 'return {loads: 0}')
         zero = self.write_module('zero.zua', '''
             const state = require("state")
@@ -76,18 +78,19 @@ class Modules(ZuaCase):
         multi = self.write_module('multi.zua', '''
             const state = require("state")
             state.loads += 100
-            return 1, nil, 3
+            return {1, nil, 3}
         ''')
         result = self.run_zua('''
+            const {:print} = require("std.io")
             const state = require("state")
             const z = require("zero")
             const z2 = require("zero")
             const f1 = require("false")
             const f2 = require("false")
-            const a, b, c = require("multi")
-            const d, e, g = require("multi")
-            => z == nil, z2 == nil, f1, f2, type(f1),
-               a, b == nil, c, d, e == nil, g, state.loads
+            const {a, b, c} = require("multi")
+            const {d, e, g} = require("multi")
+            print(z == nil, z2 == nil, f1, f2, type(f1),
+                  a, b == nil, c, d, e == nil, g, state.loads)
         ''', '--module', f'state={state}', '--module', f'zero={zero}',
              '--module', f'false={false}', '--module', f'multi={multi}')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -110,15 +113,18 @@ class Modules(ZuaCase):
             const state = require("state")
             state.attempts += 1
             if state.attempts == 1 then error("first load fails") end
-            return "ok", state.attempts
+            return {"ok", state.attempts}
         ''')
         result = self.run_zua('''
+            const {:print} = require("std.io")
             const state = require("state")
-            const ok1, err1 = pcall(fn() => require("flaky") end)
+            const {ok1, err1} = pcall(fn() => require("flaky") end)
             const after_failure = state.attempts
-            const ok2, value, attempt = pcall(fn() => require("flaky") end)
-            const ok3, value2 = pcall(fn() => require("flaky") end)
-            => ok1, err1, after_failure, ok2, value, attempt, ok3, value2
+            const {ok2, r2} = pcall(fn() => require("flaky") end)
+            const {value, attempt} = r2
+            const {ok3, r3} = pcall(fn() => require("flaky") end)
+            const {value2} = r3
+            print(ok1, err1, after_failure, ok2, value, attempt, ok3, value2)
         ''', '--module', f'state={state}', '--module', f'flaky={flaky}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout,

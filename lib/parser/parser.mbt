@@ -235,29 +235,6 @@ fn expr_to_target(e : @ast.Expr) -> @ast.Target raise @ast.ParseError {
 }
 
 ///|
-fn Parser::parse_expr_list(
-  self : Parser,
-) -> Array[@ast.Expr] raise @ast.ParseError {
-  let items : Array[@ast.Expr] = [self.parse_expr()]
-  while self.take(Comma) {
-    items.push(self.parse_expr())
-  }
-  items
-}
-
-///|
-fn Parser::parse_target_list(
-  self : Parser,
-  is_dest : Bool,
-) -> Array[@ast.Target] raise @ast.ParseError {
-  let items : Array[@ast.Target] = [self.parse_target(is_dest)]
-  while self.take(Comma) {
-    items.push(self.parse_target(is_dest))
-  }
-  items
-}
-
-///|
 fn Parser::parse_fields(
   self : Parser,
   stop : @token.TokenKind,
@@ -461,10 +438,10 @@ fn Parser::parse_control(self : Parser) -> @ast.Control raise @ast.ParseError {
     self.need(End)
     @ast.Control::While(label, cond, body, start_line)
   } else if self.take(For) {
-    let targets = self.parse_target_list(false)
+    let target = self.parse_target(false)
     if self.take(Assign) {
-      let id = match targets {
-        [Name(id)] => id
+      let id = match target {
+        Name(id) => id
         _ => fail(start_line, "expected loop variable")
       }
       let start = self.parse_expr()
@@ -481,7 +458,7 @@ fn Parser::parse_control(self : Parser) -> @ast.Control raise @ast.ParseError {
       self.need(Do)
       let body = self.parse_body()
       self.need(End)
-      @ast.Control::ForIn(label, targets, iter, body, start_line)
+      @ast.Control::ForIn(label, target, iter, body, start_line)
     }
   } else {
     self.need(Do)
@@ -544,7 +521,11 @@ fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
       ignore(self.advance())
       @ast.Expr::Unary(BNot, self.parse_expr_prec(11), tok.line)
     }
-    DotDotDot => fail(tok.line, "spread is a field; use unpack for results")
+    DotDotDot =>
+      fail(
+        tok.line,
+        "spread is only valid in table constructors and call arguments",
+      )
     _ => fail(tok.line, "expected expression, got \{kind_name(tok.kind)}")
   }
 }
@@ -582,17 +563,17 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
   match tok.kind {
     Return => {
       ignore(self.advance())
-      let values = if !is_body_end(self.peek()) && self.peek() != Semi {
-        self.parse_expr_list()
+      let value = if !is_body_end(self.peek()) && self.peek() != Semi {
+        Some(self.parse_expr())
       } else {
-        []
+        None
       }
-      @ast.Stmt::Return(values, start_line)
+      @ast.Stmt::Return(value, start_line)
     }
     FatArrow => {
       ignore(self.advance())
-      let values = self.parse_expr_list()
-      @ast.Stmt::Yield(values, start_line)
+      let value = self.parse_expr()
+      @ast.Stmt::Yield(value, start_line)
     }
     Break => {
       ignore(self.advance())
@@ -602,12 +583,12 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
       } else {
         None
       }
-      let values = if !is_body_end(self.peek()) && self.peek() != Semi {
-        self.parse_expr_list()
+      let value = if !is_body_end(self.peek()) && self.peek() != Semi {
+        Some(self.parse_expr())
       } else {
-        []
+        None
       }
-      @ast.Stmt::Break(label, values, start_line)
+      @ast.Stmt::Break(label, value, start_line)
     }
     Continue => {
       ignore(self.advance())
@@ -631,8 +612,8 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
             let fn_lit = self.parse_fn_lit()
             return @ast.Stmt::Decl(
               ConstRec,
-              [@ast.Target::Name(id)],
-              [@ast.Expr::Fn(fn_lit)],
+              @ast.Target::Name(id),
+              @ast.Expr::Fn(fn_lit),
               start_line,
             )
           }
@@ -643,35 +624,31 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
             let val = self.parse_expr()
             return @ast.Stmt::Decl(
               ConstClose,
-              [@ast.Target::Name(id)],
-              [val],
+              @ast.Target::Name(id),
+              val,
               start_line,
             )
           }
           _ => ()
         }
       }
-      let targets = self.parse_target_list(false)
+      let target = self.parse_target(false)
       self.need(Assign)
-      let values = self.parse_expr_list()
+      let value = self.parse_expr()
       let kind : @ast.DeclKind = if is_const { Const } else { Local }
-      @ast.Stmt::Decl(kind, targets, values, start_line)
+      @ast.Stmt::Decl(kind, target, value, start_line)
     }
     If | At | Do | For | While | Repeat =>
       @ast.Stmt::Control(self.parse_control())
     LBrace => {
-      let first = self.parse_target(true)
+      let target = self.parse_target(true)
       match update_op(self.peek()) {
         Some(_) => fail(start_line, "invalid update")
         None => ()
       }
-      let targets : Array[@ast.Target] = [first]
-      while self.take(Comma) {
-        targets.push(self.parse_target(true))
-      }
       self.need(Assign)
-      let values = self.parse_expr_list()
-      @ast.Stmt::Assign(targets, values, start_line)
+      let value = self.parse_expr()
+      @ast.Stmt::Assign(target, value, start_line)
     }
     _ => {
       let first_expr = self.parse_suffixed_expr()
@@ -679,26 +656,22 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
         Call(base, fields, call_line) =>
           @ast.Stmt::Call(base, fields, call_line)
         _ => {
-          let first = expr_to_target(first_expr)
+          let target = expr_to_target(first_expr)
           match update_op(self.peek()) {
             Some(op) => {
-              match first {
+              match target {
                 Name(id) if id.name == "_" => fail(start_line, "invalid update")
                 Pattern(_) => fail(start_line, "invalid update")
                 _ => ()
               }
               ignore(self.advance())
               let val = self.parse_expr()
-              @ast.Stmt::Update(first, op, val, start_line)
+              @ast.Stmt::Update(target, op, val, start_line)
             }
             None => {
-              let targets : Array[@ast.Target] = [first]
-              while self.take(Comma) {
-                targets.push(self.parse_target(true))
-              }
               self.need(Assign)
-              let values = self.parse_expr_list()
-              @ast.Stmt::Assign(targets, values, start_line)
+              let value = self.parse_expr()
+              @ast.Stmt::Assign(target, value, start_line)
             }
           }
         }

@@ -51,7 +51,7 @@ pub fn run(
   source : String,
   print_line : (String) -> Unit,
   resolve_module : (String) -> @vm.ModuleTarget,
-) -> Result[Array[@vm.Value], String] {
+) -> Result[@vm.Value, String] {
   match compile(file, source) {
     Err(msg) => Err(msg)
     Ok(proto) => {
@@ -63,18 +63,10 @@ pub fn run(
 }
 
 ///|
-/// Format a result array as a tab-separated line (or None if empty / all trailing nils).
-pub fn format_results(values : Array[@vm.Value]) -> String? {
-  let trimmed = @vm.trim_nils(values)
-  if trimmed.is_empty() {
-    return None
+/// Format a top-level result value (or None if `nil`).
+pub fn format_result(value : @vm.Value) -> String? {
+  match value {
+    Nil => None
+    v => Some(@vm.format_value(v))
   }
-  let buf = StringBuilder()
-  for i = 0; i < trimmed.length(); i = i + 1 {
-    if i > 0 {
-      buf.write_char('\t')
-    }
-    buf.write_string(@vm.format_value(trimmed[i]))
-  }
-  Some(buf.to_string())
 }

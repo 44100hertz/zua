@@ -26,10 +26,10 @@ Whitespace (including newlines) separates tokens and is otherwise ignored. Comme
 chunk       = body EOF ;
 body        = { stat [ ";" ] } [ laststat [ ";" ] ] ;
 
-laststat    = "return" [ exprlist ]
-            | "break" [ labelref ] [ exprlist ]
+laststat    = "return" [ expr ]
+            | "break" [ labelref ] [ expr ]
             | "continue" [ labelref ]
-            | "=>" exprlist ;
+            | "=>" expr ;
 
 stat        = decl
             | assign
@@ -44,7 +44,7 @@ labelref    = "@" Name ;                  (* not followed by ":" *)
 block       = "do" body "end"
             | "while" expr "do" body "end"
             | "for" Name "=" expr "," expr [ "," expr ] "do" body "end"
-            | "for" targetlist "in" expr "do" body "end"
+            | "for" target "in" expr "do" body "end"
             | "repeat" body "until" expr ;
 
 ifexp       = "if" expr "then" body
@@ -52,12 +52,11 @@ ifexp       = "if" expr "then" body
               [ "else" body ] "end" ;
 
 (* Declarations *)
-decl        = "local" targetlist "=" exprlist
+decl        = "local" target "=" expr
             | "const" "rec" Name "=" fnlit
             | "const" "close" Name "=" expr
-            | "const" targetlist "=" exprlist ;
+            | "const" target "=" expr ;
 
-targetlist  = target { "," target } ;
 target      = Name | pattern ;
 
 pattern     = "{" [ pfield { "," pfield } [ "," ] ] "}" ;
@@ -67,7 +66,7 @@ pfield      = target [ "=" expr ]                     (* positional *)
             | "..." Name ;                            (* rest, last only *)
 
 (* Assignments and updates *)
-assign      = desttarget { "," desttarget } "=" exprlist ;
+assign      = desttarget "=" expr ;
 desttarget  = dest | destpattern ;
 destpattern = pattern ;                    (* recursively replaces target with desttarget *)
 dest        = Name | suffixedexp ( "." Name | "[" expr "]" ) ;
@@ -77,7 +76,6 @@ updateop    = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^="
 callstat    = suffixedexp args ;
 
 (* Expressions, lowest precedence first; ".." and "^" are right-associative *)
-exprlist    = expr { "," expr } ;
 expr        = andexp { "or" andexp } ;
 andexp      = cmpexp { "and" cmpexp } ;
 cmpexp      = borexp { ( "<" | ">" | "<=" | ">=" | "==" | "!=" ) borexp } ;
@@ -119,4 +117,4 @@ field       = expr
 2. **Greedy `until` test.** `until` parses a full expression: `const x = repeat break 1 until true and false` parses the test as `true and false`. Parenthesize the loop to apply an outer operator: `(repeat break 1 until true) and false`.
 3. **Statement starts.** Only names and parenthesized expressions accept suffixes (write `(fn() end)()` to call a literal). A statement starting with `{` begins a destructuring assignment. Inside a field list, `Name ":"` begins a keyed field.
 4. **Contextual modifiers.** After `const`, `rec` or `close` is treated as a modifier only when immediately followed by another `Name`. `const rec = 1` and `const close = api.close` are ordinary declarations.
-5. **Exit lists.** After `break`, `@a:` starts a labeled expression in the result list, while `@a` without a colon names the jump target. Any expression following `return` or `break` belongs to its result list even across a newline.
+5. **Exit expressions.** After `break`, `@a:` starts a labeled expression value, while `@a` without a colon names the jump target. Any expression following `return` or `break` belongs to its exit value even across a newline.

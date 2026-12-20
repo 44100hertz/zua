@@ -218,12 +218,7 @@ fn VM::call_unary_mm(
   mm : Value,
   operand : Value,
 ) -> Value raise ZuaErr {
-  let res = self.call_sync(mm, [operand], None)
-  if res.length() > 0 {
-    res[0]
-  } else {
-    Value::Nil
-  }
+  self.call_sync(mm, [operand], None)
 }
 
 ///|
@@ -234,12 +229,7 @@ fn VM::call_bin_mm(
   a : Value,
   b : Value,
 ) -> Value raise ZuaErr {
-  let res = self.call_sync(mm, [a, b], None)
-  if res.length() > 0 {
-    res[0]
-  } else {
-    Value::Nil
-  }
+  self.call_sync(mm, [a, b], None)
 }
 
 ///|
@@ -628,10 +618,7 @@ pub fn VM::get_table(self : VM, tbl : Value, key : Value) -> Value raise ZuaErr 
             match get_metamethod(cur, "__index") {
               Nil => return Value::Nil
               Table(_) as next_tbl => cur = next_tbl
-              mm => {
-                let res = self.call_sync(mm, [cur, key], None)
-                return if res.length() > 0 { res[0] } else { Value::Nil }
-              }
+              mm => return self.call_sync(mm, [cur, key], None)
             }
           _ => return v
         }

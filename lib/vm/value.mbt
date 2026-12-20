@@ -45,8 +45,8 @@ pub(all) enum TableKey {
 const MAX_ARRAY_LEN : Int32 = 1048576
 
 ///|
-/// Maximum span allowed for `std.table.unpack`.
-pub const MAX_UNPACK : Int64 = 1048576L
+/// Maximum positional spread span allowed for variadic native functions.
+pub const MAX_SPREAD_ARGS : Int64 = 1048576L
 
 ///|
 /// Minimum exact Double representing -2^63 (`Int64::MIN_VALUE`).
@@ -380,7 +380,7 @@ pub(all) struct ZNativeFn {
   name : String
   param_names : Array[Bytes]
   has_rest : Bool
-  func : (VM, Array[Value], ZTable?) -> Array[Value] raise ZuaErr
+  func : (VM, Array[Value], ZTable?) -> Value raise ZuaErr
 }
 
 ///|
@@ -399,7 +399,6 @@ pub(all) struct CallFrame {
   mut pc : Int32
   base : Int32
   ret_base : Int32
-  nresults : Int32 // -1 = MULTRET
   is_pcall : Bool
   is_root : Bool
   tbc_slots : Array[Int32] // absolute stack indices of registered close handles
@@ -414,12 +413,10 @@ pub(all) struct ZThread {
   stack : Array[Value]
   frames : Array[CallFrame]
   open_upvals : Array[Upval]
-  mut multi_top : Int32
   mut pending_err : Value?
   mut init_fn : Value?
   /// Saved yield resumption target when suspended.
   mut yield_ret_base : Int32
-  mut yield_nresults : Int32
   mut yield_wrap_pcall : Bool
   mut yield_is_root : Bool
 }
@@ -433,11 +430,9 @@ pub fn ZThread::new(id : Int64, init_fn : Value?) -> ZThread {
     stack: [],
     frames: [],
     open_upvals: [],
-    multi_top: 0,
     pending_err: None,
     init_fn,
     yield_ret_base: 0,
-    yield_nresults: -1,
     yield_wrap_pcall: false,
     yield_is_root: false,
   }
@@ -489,20 +484,6 @@ pub fn type_name(v : Value) -> String {
     Closure(_) | NativeFn(_) => "function"
     Thread(_) => "thread"
   }
-}
-
-///|
-/// Trim trailing Nil values from a result array in-place and return it.
-pub fn trim_nils(vals : Array[Value]) -> Array[Value] {
-  while vals.length() > 0 {
-    match vals[vals.length() - 1] {
-      Nil => {
-        let _ = vals.pop()
-      }
-      _ => break
-    }
-  }
-  vals
 }
 
 ///|
