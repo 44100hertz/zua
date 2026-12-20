@@ -61,27 +61,21 @@ fn mk_proto(
 }
 
 ///|
-fn assert_int(v : @vm.Value, expected : Int64) -> Unit raise {
+fn assert_num(v : @vm.Value, expected : Double) -> Unit raise {
   match v {
-    Int(i) => assert_eq(i, expected)
+    Num(f) => assert_eq(f, expected)
     _ =>
       fail(
-        "expected Int(" + expected.to_string() + "), got " + @vm.format_value(v),
+        "expected Num(" + expected.to_string() + "), got " + @vm.format_value(v),
       )
   }
 }
 
 ///|
-fn assert_float(v : @vm.Value, expected : Double) -> Unit raise {
+fn assert_nan(v : @vm.Value) -> Unit raise {
   match v {
-    Float(f) => assert_eq(f, expected)
-    _ =>
-      fail(
-        "expected Float(" +
-        expected.to_string() +
-        "), got " +
-        @vm.format_value(v),
-      )
+    Num(f) => assert_true(f.is_nan())
+    _ => fail("expected Num(nan), got " + @vm.format_value(v))
   }
 }
 
@@ -108,22 +102,23 @@ fn assert_str(v : @vm.Value, expected : String) -> Unit raise {
 }
 
 ///|
-test "arithmetic, floor div/mod, bitwise, and no coercion" {
+test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
   let vm = simple_vm([])
   let p = mk_proto(
     "arith.zua",
     [],
     false,
-    16,
+    18,
     [
-      @bytecode.ConstVal::Int(-7L), // 0
-      @bytecode.ConstVal::Int(3L), // 1
-      @bytecode.ConstVal::Int(10L), // 2
-      @bytecode.ConstVal::Int(4L), // 3
-      @bytecode.ConstVal::Int(64L), // 4
-      @bytecode.ConstVal::Int(-1L), // 5
-      @bytecode.ConstVal::Float(2.0), // 6
-      @bytecode.ConstVal::Int(8L), // 7
+      @bytecode.ConstVal::Num(-7.0), // 0
+      @bytecode.ConstVal::Num(3.0), // 1
+      @bytecode.ConstVal::Num(10.0), // 2
+      @bytecode.ConstVal::Num(4.0), // 3
+      @bytecode.ConstVal::Num(32.0), // 4
+      @bytecode.ConstVal::Num(-1.0), // 5
+      @bytecode.ConstVal::Num(2.0), // 6
+      @bytecode.ConstVal::Num(8.0), // 7
+      @bytecode.ConstVal::Num(0.0), // 8
     ],
     [],
     [],
@@ -134,22 +129,22 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
       @bytecode.Op::Mod(3, 0, 1), // -7 % 3 = 2
       @bytecode.Op::LoadConst(4, 2), // 10
       @bytecode.Op::LoadConst(5, 3), // 4
-      @bytecode.Op::Div(6, 4, 5), // 10 / 4 = 2.5 (Float)
-      @bytecode.Op::Pow(7, 1, 5), // 3 ^ 4 = 81.0 (Float)
-      @bytecode.Op::LoadConst(8, 4), // 64
-      @bytecode.Op::Shl(9, 1, 8), // 3 << 64 = 0
+      @bytecode.Op::Div(6, 4, 5), // 10 / 4 = 2.5
+      @bytecode.Op::Pow(7, 1, 5), // 3 ^ 4 = 81.0
+      @bytecode.Op::LoadConst(8, 4), // 32
+      @bytecode.Op::Shl(9, 1, 8), // 3 << 32 = 3 (shift count masked by & 31)
       @bytecode.Op::LoadConst(10, 5), // -1
       @bytecode.Op::LoadConst(11, 7), // 8
-      @bytecode.Op::Shr(12, 10, 11), // -1 >> 8 = 0x00ffffffffffffff
-      @bytecode.Op::LoadConst(13, 6), // 2.0 (exact-int Float)
-      @bytecode.Op::Shl(14, 1, 13), // 3 << 2.0 = 12
+      @bytecode.Op::Shr(12, 10, 11), // -1 >> 8 = -1 (arithmetic signed right shift)
+      @bytecode.Op::LoadConst(13, 6), // 2.0
+      @bytecode.Op::Shl(14, 1, 13), // 3 << 2 = 12
       @bytecode.Op::BNot(15, 10), // ~(-1) = 0
       @bytecode.Op::Return(2),
     ],
   )
   // Test IDiv result
   match vm.run_proto(p) {
-    Ok(res) => assert_int(res, -3L)
+    Ok(res) => assert_num(res, -3.0)
     Err(e) => fail(e)
   }
 
@@ -164,19 +159,13 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
     },
   }
   match vm.run_proto(p_mod) {
-    Ok(res) => assert_int(res, 2L)
+    Ok(res) => assert_num(res, 2.0)
     Err(e) => fail(e)
   }
 
   // Test div/pow/bitwise results returned in a positional table
   let p2 = {
     ..p,
-    max_regs: 18,
-    consts: {
-      let cs = p.consts.copy()
-      cs.push(@bytecode.ConstVal::Int(0L)) // 8
-      cs
-    },
     code: {
       let c = p.code.copy()
       let _ = c.pop()
@@ -184,8 +173,8 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
       c.push(@bytecode.Op::LoadConst(1, 8)) // cursor = 0
       c.push(@bytecode.Op::TablePush(0, 1, 6)) // 2.5
       c.push(@bytecode.Op::TablePush(0, 1, 7)) // 81.0
-      c.push(@bytecode.Op::TablePush(0, 1, 9)) // 0
-      c.push(@bytecode.Op::TablePush(0, 1, 12)) // 0x00ffffffffffffff
+      c.push(@bytecode.Op::TablePush(0, 1, 9)) // 3
+      c.push(@bytecode.Op::TablePush(0, 1, 12)) // -1
       c.push(@bytecode.Op::TablePush(0, 1, 14)) // 12
       c.push(@bytecode.Op::TablePush(0, 1, 15)) // 0
       c.push(@bytecode.Op::Return(0))
@@ -194,16 +183,69 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
   }
   match vm.run_proto(p2) {
     Ok(Table(res)) => {
-      assert_float(res.raw_get(@vm.Value::Int(0L)), 2.5)
-      assert_float(res.raw_get(@vm.Value::Int(1L)), 81.0)
-      assert_int(res.raw_get(@vm.Value::Int(2L)), 0L)
-      assert_int(res.raw_get(@vm.Value::Int(3L)), 0x00ffffffffffffffL)
-      assert_int(res.raw_get(@vm.Value::Int(4L)), 12L)
-      assert_int(res.raw_get(@vm.Value::Int(5L)), 0L)
+      assert_num(res.raw_get(@vm.Value::Num(0.0)), 2.5)
+      assert_num(res.raw_get(@vm.Value::Num(1.0)), 81.0)
+      assert_num(res.raw_get(@vm.Value::Num(2.0)), 3.0)
+      assert_num(res.raw_get(@vm.Value::Num(3.0)), -1.0)
+      assert_num(res.raw_get(@vm.Value::Num(4.0)), 12.0)
+      assert_num(res.raw_get(@vm.Value::Num(5.0)), 0.0)
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
     Err(e) => fail(e)
   }
+
+  // Direct VM ops: floor div/mod with zero, 32-bit JS bitwise edge cases
+  assert_num(
+    vm.op_idiv(@vm.Value::Num(1.0), @vm.Value::Num(0.0)),
+    @double.infinity,
+  )
+  assert_num(
+    vm.op_idiv(@vm.Value::Num(-1.0), @vm.Value::Num(0.0)),
+    @double.neg_infinity,
+  )
+  assert_nan(vm.op_idiv(@vm.Value::Num(0.0), @vm.Value::Num(0.0)))
+  assert_nan(vm.op_mod(@vm.Value::Num(1.0), @vm.Value::Num(0.0)))
+  assert_nan(vm.op_mod(@vm.Value::Num(0.0), @vm.Value::Num(0.0)))
+
+  assert_num(vm.op_shr(@vm.Value::Num(-8.0), @vm.Value::Num(1.0)), -4.0)
+  assert_num(vm.op_shr(@vm.Value::Num(-1.0), @vm.Value::Num(8.0)), -1.0)
+  assert_num(vm.op_shl(@vm.Value::Num(3.0), @vm.Value::Num(32.0)), 3.0)
+  assert_num(vm.op_band(@vm.Value::Num(3.7), @vm.Value::Num(1.0)), 1.0)
+  assert_num(
+    vm.op_bor(@vm.Value::Num(2147483648.0), @vm.Value::Num(0.0)),
+    -2147483648.0,
+  )
+  assert_num(vm.op_bnot(@vm.Value::Num(0.0)), -1.0)
+  assert_num(vm.op_bnot(@vm.Value::Num(-1.0)), 0.0)
+  assert_num(vm.op_bnot(@vm.Value::Num(0.0 / 0.0)), -1.0)
+  assert_num(vm.op_bnot(@vm.Value::Num(@double.infinity)), -1.0)
+  assert_num(vm.op_bnot(@vm.Value::Num(-0.0)), -1.0)
+  assert_num(
+    vm.op_bor(@vm.Value::Num(@double.infinity), @vm.Value::Num(5.0)),
+    5.0,
+  )
+  assert_num(vm.op_band(@vm.Value::Num(0.0 / 0.0), @vm.Value::Num(7.0)), 0.0)
+
+  // double_to_int32 and double_to_safe_int helpers
+  assert_eq(@vm.double_to_int32(0.0 / 0.0), 0)
+  assert_eq(@vm.double_to_int32(@double.infinity), 0)
+  assert_eq(@vm.double_to_int32(@double.neg_infinity), 0)
+  assert_eq(@vm.double_to_int32(-0.0), 0)
+  assert_eq(@vm.double_to_int32(4294967296.0), 0)
+  assert_eq(@vm.double_to_int32(2147483648.0), -2147483648)
+  assert_eq(@vm.double_to_int32(-2147483649.0), 2147483647)
+  assert_eq(@vm.double_to_int32(3.9), 3)
+  assert_eq(@vm.double_to_int32(-3.9), -3)
+  assert_eq(@vm.double_to_safe_int(-0.0), Some(0L))
+  assert_eq(@vm.double_to_safe_int(9007199254740991.0), Some(9007199254740991L))
+  assert_eq(
+    @vm.double_to_safe_int(-9007199254740991.0),
+    Some(-9007199254740991L),
+  )
+  assert_eq(@vm.double_to_safe_int(9007199254740992.0), None)
+  assert_eq(@vm.double_to_safe_int(1.5), None)
+  assert_eq(@vm.double_to_safe_int(0.0 / 0.0), None)
+  assert_eq(@vm.double_to_safe_int(@double.infinity), None)
 
   // "2" + 2 must fail with line number
   let p_err = mk_proto(
@@ -211,7 +253,7 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
     [],
     false,
     4,
-    [@bytecode.ConstVal::Str(@utf8.encode("2")), @bytecode.ConstVal::Int(2L)],
+    [@bytecode.ConstVal::Str(@utf8.encode("2")), @bytecode.ConstVal::Num(2.0)],
     [],
     [],
     [
@@ -233,7 +275,7 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
     [],
     false,
     4,
-    [@bytecode.ConstVal::Str(@utf8.encode("foo")), @bytecode.ConstVal::Int(1L)],
+    [@bytecode.ConstVal::Str(@utf8.encode("foo")), @bytecode.ConstVal::Num(1.0)],
     [],
     [],
     [
@@ -250,7 +292,7 @@ test "arithmetic, floor div/mod, bitwise, and no coercion" {
 test "zero-based sparse tables, raw_span, and std.table removal" {
   let vm = simple_vm([])
   let t = vm.new_table()
-  t.raw_set(@vm.Value::Int(1000000000L), @vm.Value::Int(7L))
+  t.raw_set(@vm.Value::Num(1000000000.0), @vm.Value::Num(7.0))
   t.raw_set(
     @vm.Value::Str(@utf8.encode("tag")),
     @vm.Value::Str(@utf8.encode("ok")),
@@ -258,44 +300,45 @@ test "zero-based sparse tables, raw_span, and std.table removal" {
   // Dense array must stay empty for huge sparse key!
   assert_eq(t.arr.length(), 0)
   assert_eq(t.raw_span(), 1000000001L)
-  // Exact-integer float key normalizes to Int
-  t.raw_set(@vm.Value::Float(1000000000.0), @vm.Value::Int(99L))
-  assert_int(t.raw_get(@vm.Value::Int(1000000000L)), 99L)
+  // -0.0 key normalizes to 0
+  t.raw_set(@vm.Value::Num(-0.0), @vm.Value::Num(12.0))
+  assert_num(t.raw_get(@vm.Value::Num(0.0)), 12.0)
   // Nil and NaN keys rejected
   let nil_err = try {
-    t.raw_set(@vm.Value::Nil, @vm.Value::Int(1L))
+    t.raw_set(@vm.Value::Nil, @vm.Value::Num(1.0))
     false
   } catch {
     @vm.ZuaErr(_) => true
   }
   assert_true(nil_err)
   let nan_err = try {
-    t.raw_set(@vm.Value::Float(0.0 / 0.0), @vm.Value::Int(1L))
+    t.raw_set(@vm.Value::Num(0.0 / 0.0), @vm.Value::Num(1.0))
     false
   } catch {
     @vm.ZuaErr(_) => true
   }
   assert_true(nan_err)
 
-  // Int64::MAX_VALUE span overflow
+  // MAX_SAFE_INT (2^53 - 1) is a valid positional key; 2^53 is not
   let ov = vm.new_table()
-  ov.raw_set(@vm.Value::Int(@int64.MAX_VALUE), @vm.Value::Bool(true))
-  let ov_err = try {
-    let _ = ov.raw_span()
-    false
-  } catch {
-    @vm.ZuaErr(e) => @vm.format_value(e).contains("table span overflow")
-  }
-  assert_true(ov_err)
+  ov.raw_set(
+    @vm.Value::Num(@vm.MAX_SAFE_INT.to_double()),
+    @vm.Value::Bool(true),
+  )
+  assert_eq(ov.raw_span(), @vm.MAX_SAFE_INT + 1L)
+  let non_safe = vm.new_table()
+  non_safe.raw_set(@vm.Value::Num(9007199254740992.0), @vm.Value::Bool(true))
+  assert_eq(non_safe.raw_span(), 0L)
+  assert_bool(non_safe.raw_get(@vm.Value::Num(9007199254740992.0)), true)
 
   // Delete max key recomputes span properly
   let d = vm.new_table()
-  d.raw_set(@vm.Value::Int(0L), @vm.Value::Int(1L))
-  d.raw_set(@vm.Value::Int(4L), @vm.Value::Bool(false))
+  d.raw_set(@vm.Value::Num(0.0), @vm.Value::Num(1.0))
+  d.raw_set(@vm.Value::Num(4.0), @vm.Value::Bool(false))
   assert_eq(d.raw_span(), 5L)
-  d.raw_set(@vm.Value::Int(4L), @vm.Value::Nil)
+  d.raw_set(@vm.Value::Num(4.0), @vm.Value::Nil)
   assert_eq(d.raw_span(), 1L)
-  d.raw_set(@vm.Value::Int(0L), @vm.Value::Nil)
+  d.raw_set(@vm.Value::Num(0.0), @vm.Value::Nil)
   assert_eq(d.raw_span(), 0L)
 
   // std.table is removed and denied
@@ -331,9 +374,9 @@ test "named calls, excess-arg check before defaults, and __call forwarding" {
     12,
     [
       @bytecode.ConstVal::Str(@utf8.encode("tag")), // 0
-      @bytecode.ConstVal::Int(5L), // 1
+      @bytecode.ConstVal::Num(5.0), // 1
       @bytecode.ConstVal::Str(@utf8.encode("z")), // 2
-      @bytecode.ConstVal::Int(0L), // 3
+      @bytecode.ConstVal::Num(0.0), // 3
     ],
     [],
     [],
@@ -366,12 +409,12 @@ test "named calls, excess-arg check before defaults, and __call forwarding" {
       @bytecode.ConstVal::Str(@utf8.encode("T")), // 1
       @bytecode.ConstVal::Str(@utf8.encode("__call")), // 2
       @bytecode.ConstVal::Str(@utf8.encode("x")), // 3
-      @bytecode.ConstVal::Int(2L), // 4
+      @bytecode.ConstVal::Num(2.0), // 4
       @bytecode.ConstVal::Str(@utf8.encode("z")), // 5
-      @bytecode.ConstVal::Int(9L), // 6
+      @bytecode.ConstVal::Num(9.0), // 6
       @bytecode.ConstVal::Str(@utf8.encode("self")), // 7
-      @bytecode.ConstVal::Int(1L), // 8
-      @bytecode.ConstVal::Int(0L), // 9
+      @bytecode.ConstVal::Num(1.0), // 8
+      @bytecode.ConstVal::Num(0.0), // 9
     ],
     [call_mm],
     [],
@@ -414,19 +457,19 @@ test "named calls, excess-arg check before defaults, and __call forwarding" {
   )
   match vm.run_proto(main_p) {
     Ok(Table(outer)) => {
-      match outer.raw_get(@vm.Value::Int(0L)) {
+      match outer.raw_get(@vm.Value::Num(0.0)) {
         Table(res) => {
-          assert_str(res.raw_get(@vm.Value::Int(0L)), "T")
-          assert_int(res.raw_get(@vm.Value::Int(1L)), 2L)
-          assert_int(res.raw_get(@vm.Value::Int(2L)), 5L)
-          assert_int(res.raw_get(@vm.Value::Int(3L)), 9L)
-          assert_int(res.raw_get(@vm.Value::Int(4L)), 0L)
+          assert_str(res.raw_get(@vm.Value::Num(0.0)), "T")
+          assert_num(res.raw_get(@vm.Value::Num(1.0)), 2.0)
+          assert_num(res.raw_get(@vm.Value::Num(2.0)), 5.0)
+          assert_num(res.raw_get(@vm.Value::Num(3.0)), 9.0)
+          assert_num(res.raw_get(@vm.Value::Num(4.0)), 0.0)
         }
         v => fail("expected table, got " + @vm.format_value(v))
       }
-      match outer.raw_get(@vm.Value::Int(1L)) {
+      match outer.raw_get(@vm.Value::Num(1.0)) {
         Table(pcall_res) =>
-          assert_bool(pcall_res.raw_get(@vm.Value::Int(0L)), false)
+          assert_bool(pcall_res.raw_get(@vm.Value::Num(0.0)), false)
         v => fail("expected pcall pair table, got " + @vm.format_value(v))
       }
     }
@@ -444,7 +487,7 @@ test "proper tail recursion sum(100000)" {
     ["n", "acc"],
     false,
     8,
-    [@bytecode.ConstVal::Int(0L), @bytecode.ConstVal::Int(1L)],
+    [@bytecode.ConstVal::Num(0.0), @bytecode.ConstVal::Num(1.0)],
     [],
     [@bytecode.UpvalDesc::{ in_stack: true, index: 0, name: "sum", }],
     [
@@ -467,7 +510,7 @@ test "proper tail recursion sum(100000)" {
     [],
     false,
     4,
-    [@bytecode.ConstVal::Int(100000L)],
+    [@bytecode.ConstVal::Num(100000.0)],
     [sum_proto],
     [],
     [
@@ -477,7 +520,7 @@ test "proper tail recursion sum(100000)" {
     ],
   )
   match vm.run_proto(main_p) {
-    Ok(res) => assert_int(res, 5000050000L)
+    Ok(res) => assert_num(res, 5000050000.0)
     Err(e) => fail(e)
   }
 }
@@ -563,7 +606,7 @@ test "const close reverse order, error replacement, and pcall" {
     [
       @bytecode.ConstVal::Str(@utf8.encode("")), // 0
       @bytecode.ConstVal::Str(@utf8.encode("__close")), // 1
-      @bytecode.ConstVal::Int(0L), // 2
+      @bytecode.ConstVal::Num(0.0), // 2
     ],
     [close_mm, inner_fn],
     [],
@@ -588,14 +631,14 @@ test "const close reverse order, error replacement, and pcall" {
   )
   match vm.run_proto(main_p) {
     Ok(Table(outer)) => {
-      match outer.raw_get(@vm.Value::Int(0L)) {
+      match outer.raw_get(@vm.Value::Num(0.0)) {
         Table(pair) => {
-          assert_bool(pair.raw_get(@vm.Value::Int(0L)), false)
-          assert_str(pair.raw_get(@vm.Value::Int(1L)), "bad")
+          assert_bool(pair.raw_get(@vm.Value::Num(0.0)), false)
+          assert_str(pair.raw_get(@vm.Value::Num(1.0)), "bad")
         }
         v => fail("expected pair, got " + @vm.format_value(v))
       }
-      assert_str(outer.raw_get(@vm.Value::Int(1L)), "b:bad;a:bad;")
+      assert_str(outer.raw_get(@vm.Value::Num(1.0)), "b:bad;a:bad;")
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
     Err(e) => fail(e)
@@ -710,9 +753,9 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
     [
       @bytecode.ConstVal::Str(@utf8.encode("std.coroutine")), // 0
       @bytecode.ConstVal::Str(@utf8.encode("yield")), // 1
-      @bytecode.ConstVal::Int(1L), // 2
-      @bytecode.ConstVal::Int(2L), // 3
-      @bytecode.ConstVal::Int(3L), // 4
+      @bytecode.ConstVal::Num(1.0), // 2
+      @bytecode.ConstVal::Num(2.0), // 3
+      @bytecode.ConstVal::Num(3.0), // 4
     ],
     [],
     [],
@@ -740,21 +783,21 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
     require_fn: vm.require_fn,
   }
   let co = @vm.ZThread::new(vm.fresh_id(), Some(@vm.Value::Closure(co_cl)))
-  match vm.resume_thread(co, [@vm.Value::Int(4L)], None) {
-    Ok(v) => assert_int(v, 5L)
+  match vm.resume_thread(co, [@vm.Value::Num(4.0)], None) {
+    Ok(v) => assert_num(v, 5.0)
     Err(e) => fail(@vm.format_value(e))
   }
   assert_true(co.status is @vm.ThreadStatus::Suspended)
-  match vm.resume_thread(co, [@vm.Value::Int(10L)], None) {
-    Ok(v) => assert_int(v, 20L)
+  match vm.resume_thread(co, [@vm.Value::Num(10.0)], None) {
+    Ok(v) => assert_num(v, 20.0)
     Err(e) => fail(@vm.format_value(e))
   }
-  match vm.resume_thread(co, [@vm.Value::Int(7L)], None) {
-    Ok(v) => assert_int(v, 10L)
+  match vm.resume_thread(co, [@vm.Value::Num(7.0)], None) {
+    Ok(v) => assert_num(v, 10.0)
     Err(e) => fail(@vm.format_value(e))
   }
   assert_true(co.status is @vm.ThreadStatus::Dead)
-  match vm.resume_thread(co, [@vm.Value::Int(99L)], None) {
+  match vm.resume_thread(co, [@vm.Value::Num(99.0)], None) {
     Ok(_) => fail("expected dead coroutine error")
     Err(e) => assert_str(e, "cannot resume dead coroutine")
   }
@@ -809,7 +852,7 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
     [
       @bytecode.ConstVal::Str(@utf8.encode("std.coroutine")),
       @bytecode.ConstVal::Str(@utf8.encode("yield")),
-      @bytecode.ConstVal::Int(42L),
+      @bytecode.ConstVal::Num(42.0),
     ],
     [],
     [],
@@ -834,14 +877,14 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
   }
   let py_co = @vm.ZThread::new(vm.fresh_id(), Some(@vm.Value::Closure(py_cl)))
   match vm.resume_thread(py_co, [], None) {
-    Ok(v) => assert_int(v, 42L)
+    Ok(v) => assert_num(v, 42.0)
     Err(e) => fail(@vm.format_value(e))
   }
   match
     vm.resume_thread(py_co, [@vm.Value::Str(@utf8.encode("resumed"))], None) {
     Ok(Table(pair)) => {
-      assert_bool(pair.raw_get(@vm.Value::Int(0L)), true)
-      assert_str(pair.raw_get(@vm.Value::Int(1L)), "resumed")
+      assert_bool(pair.raw_get(@vm.Value::Num(0.0)), true)
+      assert_str(pair.raw_get(@vm.Value::Num(1.0)), "resumed")
     }
     Ok(v) => fail("expected pair table, got " + @vm.format_value(v))
     Err(e) => fail(@vm.format_value(e))
@@ -1003,39 +1046,46 @@ test "format_value, std.io.print, and std.math" {
   assert_eq(@vm.format_value(@vm.Value::Nil), "nil")
   assert_eq(@vm.format_value(@vm.Value::Bool(true)), "true")
   assert_eq(@vm.format_value(@vm.Value::Bool(false)), "false")
-  assert_eq(@vm.format_value(@vm.Value::Int(42L)), "42")
-  assert_eq(@vm.format_value(@vm.Value::Float(1.0)), "1.0")
-  assert_eq(@vm.format_value(@vm.Value::Float(2.5)), "2.5")
-  assert_eq(@vm.format_value(@vm.Value::Float(@double.infinity)), "inf")
-  assert_eq(@vm.format_value(@vm.Value::Float(@double.neg_infinity)), "-inf")
-  assert_eq(@vm.format_value(@vm.Value::Float(0.0 / 0.0)), "nan")
+  assert_eq(@vm.format_value(@vm.Value::Num(42.0)), "42")
+  assert_eq(@vm.format_value(@vm.Value::Num(1.0)), "1")
+  assert_eq(@vm.format_value(@vm.Value::Num(-0.0)), "0")
+  assert_eq(
+    @vm.format_value(@vm.Value::Num(9007199254740991.0)),
+    "9007199254740991",
+  )
+  assert_eq(
+    @vm.format_value(@vm.Value::Num(-9007199254740991.0)),
+    "-9007199254740991",
+  )
+  assert_eq(@vm.format_value(@vm.Value::Num(2.5)), "2.5")
+  assert_eq(@vm.format_value(@vm.Value::Num(@double.infinity)), "inf")
+  assert_eq(@vm.format_value(@vm.Value::Num(@double.neg_infinity)), "-inf")
+  assert_eq(@vm.format_value(@vm.Value::Num(0.0 / 0.0)), "nan")
 
   let io_tbl = vm.std_libs["std.io"]
   let print_fn = io_tbl.raw_get_str("print")
   let _ = vm.call_sync(
     print_fn,
-    [@vm.Value::Int(1L), @vm.Value::Nil, @vm.Value::Float(2.0)],
+    [@vm.Value::Num(1.0), @vm.Value::Nil, @vm.Value::Num(2.0)],
     None,
   )
-  assert_eq(printed, ["1\tnil\t2.0"])
+  assert_eq(printed, ["1\tnil\t2"])
 
   let math_tbl = vm.std_libs["std.math"]
   let floor_fn = math_tbl.raw_get_str("floor")
-  assert_int(vm.call_sync(floor_fn, [@vm.Value::Float(3.9)], None), 3L)
-  let mtype_fn = math_tbl.raw_get_str("type")
-  assert_str(vm.call_sync(mtype_fn, [@vm.Value::Int(1L)], None), "integer")
-  assert_str(vm.call_sync(mtype_fn, [@vm.Value::Float(1.0)], None), "float")
-  assert_true(
-    vm.call_sync(mtype_fn, [@vm.Value::Str(@utf8.encode("1"))], None) is Nil,
-  )
+  assert_num(vm.call_sync(floor_fn, [@vm.Value::Num(3.9)], None), 3.0)
+  assert_num(math_tbl.raw_get_str("mininteger"), -9007199254740991.0)
+  assert_num(math_tbl.raw_get_str("maxinteger"), 9007199254740991.0)
+  assert_true(math_tbl.raw_get_str("type") is Nil)
+  assert_true(math_tbl.raw_get_str("tointeger") is Nil)
   let min_fn = math_tbl.raw_get_str("min")
-  assert_int(
+  assert_num(
     vm.call_sync(
       min_fn,
-      [@vm.Value::Int(5L), @vm.Value::Int(2L), @vm.Value::Int(9L)],
+      [@vm.Value::Num(5.0), @vm.Value::Num(2.0), @vm.Value::Num(9.0)],
       None,
     ),
-    2L,
+    2.0,
   )
 }
 
@@ -1049,7 +1099,7 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
     5,
     [
       @bytecode.ConstVal::Str(@utf8.encode("extra")),
-      @bytecode.ConstVal::Int(0L),
+      @bytecode.ConstVal::Num(0.0),
     ],
     [],
     [],
@@ -1087,7 +1137,7 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
     name: "yes",
     param_names: [@utf8.encode("a"), @utf8.encode("b")],
     has_rest: false,
-    func: (_vm, _pos, _tbl) => @vm.Value::Int(0L), // truthy!
+    func: (_vm, _pos, _tbl) => @vm.Value::Num(0.0), // truthy!
   }
   eq_mt.raw_set_str("__eq", @vm.Value::NativeFn(yes_fn))
   eq_mt.raw_set_str("__lt", @vm.Value::NativeFn(yes_fn))
@@ -1101,7 +1151,9 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
   assert_true(vm.val_le(@vm.Value::Table(a), @vm.Value::Table(b)))
 
   // "2" == 2 is false
-  assert_true(!vm.val_eq(@vm.Value::Str(@utf8.encode("2")), @vm.Value::Int(2L)))
+  assert_true(
+    !vm.val_eq(@vm.Value::Str(@utf8.encode("2")), @vm.Value::Num(2.0)),
+  )
 
   // Primitive types have no metatables & cannot be indexed
   let idx_err = try {
@@ -1114,7 +1166,7 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
     @vm.ZuaErr(_) => true
   }
   assert_true(idx_err)
-  assert_int(vm.op_len(@vm.Value::Str(@utf8.encode("abc"))), 3L)
+  assert_num(vm.op_len(@vm.Value::Str(@utf8.encode("abc"))), 3.0)
 }
 
 ///|
@@ -1126,16 +1178,16 @@ test "table ops (push, spread, rest) and numeric for loops" {
     false,
     12,
     [
-      @bytecode.ConstVal::Int(0L), // 0
-      @bytecode.ConstVal::Int(10L), // 1
-      @bytecode.ConstVal::Int(20L), // 2
-      @bytecode.ConstVal::Int(30L), // 3
+      @bytecode.ConstVal::Num(0.0), // 0
+      @bytecode.ConstVal::Num(10.0), // 1
+      @bytecode.ConstVal::Num(20.0), // 2
+      @bytecode.ConstVal::Num(30.0), // 3
       @bytecode.ConstVal::Str(@utf8.encode("k")), // 4
       @bytecode.ConstVal::Str(@utf8.encode("v")), // 5
       @bytecode.ConstVal::KeyList([@utf8.encode("k")]), // 6
-      @bytecode.ConstVal::Float(0.5), // 7
-      @bytecode.ConstVal::Float(2.5), // 8
-      @bytecode.ConstVal::Int(1L), // 9
+      @bytecode.ConstVal::Num(0.5), // 7
+      @bytecode.ConstVal::Num(2.5), // 8
+      @bytecode.ConstVal::Num(1.0), // 9
     ],
     [],
     [],
@@ -1178,9 +1230,9 @@ test "table ops (push, spread, rest) and numeric for loops" {
   )
   match vm.run_proto(p) {
     Ok(Table(res)) => {
-      assert_int(res.raw_get(@vm.Value::Int(0L)), 2L) // #rest
-      assert_int(res.raw_get(@vm.Value::Int(1L)), 4L) // fractional loop count
-      assert_int(res.raw_get(@vm.Value::Int(2L)), 3L) // #r0
+      assert_num(res.raw_get(@vm.Value::Num(0.0)), 2.0) // #rest
+      assert_num(res.raw_get(@vm.Value::Num(1.0)), 4.0) // fractional loop count
+      assert_num(res.raw_get(@vm.Value::Num(2.0)), 3.0) // #r0
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
     Err(e) => fail(e)
@@ -1292,4 +1344,46 @@ test "coroutine.wrap closes on error and re-raises" {
   }
   assert_eq(err_s, "boom")
   assert_eq(closed, ["boom"])
+}
+
+///|
+test "JumpIfNotTable guards tables only" {
+  let vm = simple_vm([])
+  let p = mk_proto("jnt.zua", ["x"], false, 3, [], [], [], [
+    @bytecode.Op::JumpIfNotTable(0, 3),
+    @bytecode.Op::LoadBool(1, true),
+    @bytecode.Op::Return(1),
+    @bytecode.Op::LoadBool(1, false),
+    @bytecode.Op::Return(1),
+  ])
+  let cl : @vm.ZClosure = {
+    id: vm.fresh_id(),
+    proto: p,
+    upvals: [],
+    require_fn: vm.require_fn,
+  }
+  let f = @vm.Value::Closure(cl)
+  let dummy_fn : @vm.ZNativeFn = {
+    id: vm.fresh_id(),
+    name: "noop",
+    param_names: [],
+    has_rest: false,
+    func: (_vm, _pos, _tbl) => @vm.Value::Nil,
+  }
+  let th = @vm.ZThread::new(vm.fresh_id(), None)
+  let non_tables : Array[@vm.Value] = [
+    @vm.Value::Nil,
+    @vm.Value::Bool(false),
+    @vm.Value::Bool(true),
+    @vm.Value::Num(0.0),
+    @vm.Value::Str(@utf8.encode("hi")),
+    f,
+    @vm.Value::NativeFn(dummy_fn),
+    @vm.Value::Thread(th),
+  ]
+  for v in non_tables {
+    assert_bool(vm.call_sync(f, [v], None), false)
+  }
+  let tbl = vm.new_table()
+  assert_bool(vm.call_sync(f, [@vm.Value::Table(tbl)], None), true)
 }

@@ -117,3 +117,69 @@ test "std.table is removed" {
     Ok(v) => fail("expected error, got: " + v)
   }
 }
+
+///|
+test "unified double formatting, floor div/mod, 32-bit bitwise, and std.math" {
+  let src =
+    #|const {:print} = require("std.io")
+    #|const math = require("std.math")
+    #|print(tostring(1), tostring(1.0), tostring(-0.0), tostring(10/4),
+    #|      tostring(1/0), tostring(-1/0), tostring(0/0))
+    #|print(-7 // 3, -7 % 3, 1 // 0, 0 // 0, 1 % 0)
+    #|print((-8) >> 1, (-1) >> 8, 3 << 32, 3.7 & 1, 0x80000000 | 0, ~0, ~(-1))
+    #|print(0x80000000, 0x1fffffffffffff, math.mininteger, math.maxinteger,
+    #|      math.type, math.tointeger)
+  assert_eq(
+    eval_zua(src),
+    Ok(
+      "1\t1\t0\t2.5\tinf\t-inf\tnan\n" +
+      "-3\t2\tinf\tnan\tnan\n" +
+      "-4\t-1\t3\t1\t-2147483648\t-1\t0\n" +
+      "2147483648\t9007199254740991\t-9007199254740991\t9007199254740991\tnil\tnil",
+    ),
+  )
+}
+
+///|
+test "conditional indexing short-circuit, table guard, __index, and tail call" {
+  let src =
+    #|const {:print} = require("std.io")
+    #|local hits = 0
+    #|const boom = fn() hits += 1 => "k" end
+    #|const t = setmetatable({x: 10}, {__index: fn(o, k) => "mm:" .. k end})
+    #|const s = {rec: fn(self, n, acc = 0)
+    #|  => if n == 0 then => acc else => self?.rec(self, n - 1, acc + n) end
+    #|end}
+    #|const f = fn() end
+    #|print((nil)?.b, (false)?.b, (true)?.b, (42)?.b, ("hi")?.b, f?.b,
+    #|      (nil)?[boom()], (42)?.f(boom())?.g, hits,
+    #|      ({})?.b?.c, t?.x, t?.y, t?[boom()], hits, s?.rec(s, 10000))
+    #|const n = nil
+    #|n?.f(boom())
+    #|s?.rec(s, 0)
+    #|print(hits)
+  assert_eq(
+    eval_zua(src),
+    Ok(
+      "nil\tnil\tnil\tnil\tnil\tnil\tnil\tnil\t0\tnil\t10\tmm:y\tmm:k\t1\t50005000\n1",
+    ),
+  )
+
+  // ({})?.b.c errors because {} IS a table and .c is unconditional
+  match eval_zua("return ({})?.b.c") {
+    Err(msg) => assert_true(msg.contains("attempt to index a nil value"))
+    Ok(v) => fail("expected error for ({})?.b.c, got: " + v)
+  }
+
+  // ((nil)?.b).c errors because parens delimit the optional chain
+  match eval_zua("return ((nil)?.b).c") {
+    Err(msg) => assert_true(msg.contains("attempt to index a nil value"))
+    Ok(v) => fail("expected error for ((nil)?.b).c, got: " + v)
+  }
+
+  // a?.b = 1 is a parse error
+  match eval_zua("local a = {} a?.b = 1") {
+    Err(_) => ()
+    Ok(v) => fail("expected parse error for a?.b = 1, got: " + v)
+  }
+}

@@ -12,11 +12,12 @@ pub fn err_str(msg : String) -> ZuaErr {
 
 ///|
 /// Runtime representation of a Zua value.
+/// Numbers are unified IEEE 754 `Double` values (53-bit exact integer mantissa,
+/// 32-bit signed integers for bitwise operations).
 pub(all) enum Value {
   Nil
   Bool(Bool)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
   Table(ZTable)
   Closure(ZClosure)
@@ -26,12 +27,14 @@ pub(all) enum Value {
 
 ///|
 /// Normalized hashable key for ZTable.
-/// Finite exact-integer Floats within Int64 range are normalized to `Int`.
+/// Exact safe integers in `[-2^53 + 1, 2^53 - 1]` (including `-0.0` -> `0`)
+/// are normalized to `Int` for fast dense array indexing; other finite/infinite
+/// numbers are stored as `Num`.
 /// Reference types use their unique Int64 `id` for WasmGC-safe identity hashing.
 #derive(Eq, Hash)
 pub(all) enum TableKey {
   Int(Int64)
-  Float(Double)
+  Num(Double)
   Bool(Bool)
   Str(Bytes)
   Table(Int64)
@@ -49,38 +52,51 @@ const MAX_ARRAY_LEN : Int32 = 1048576
 pub const MAX_SPREAD_ARGS : Int64 = 1048576L
 
 ///|
-/// Minimum exact Double representing -2^63 (`Int64::MIN_VALUE`).
-const MIN_INT64_DBL : Double = -9223372036854775808.0
+/// Maximum exact safe integer representable in IEEE 754 Double (`2^53 - 1`).
+pub const MAX_SAFE_INT : Int64 = 9007199254740991L
 
 ///|
-/// Smallest Double >= 2^63 (strict upper bound for Int64 values).
-const MAX_INT64_BOUND_DBL : Double = 9223372036854775808.0
+/// Minimum exact safe integer representable in IEEE 754 Double (`-(2^53 - 1)`).
+pub const MIN_SAFE_INT : Int64 = -9007199254740991L
 
 ///|
-/// Convert a Double to Int64 iff it is finite, integral, and in exact Int64 range.
-/// `-0.0` normalizes to `0L`.
-pub fn float_to_int64_exact(f : Double) -> Int64? {
+const MAX_SAFE_INT_DBL : Double = 9007199254740991.0
+
+///|
+const MIN_SAFE_INT_DBL : Double = -9007199254740991.0
+
+///|
+/// Convert a Double to an exact safe Int64 iff it is finite, integral, and in
+/// `[MIN_SAFE_INT, MAX_SAFE_INT]`. `-0.0` normalizes to `0L`.
+pub fn double_to_safe_int(f : Double) -> Int64? {
   if f.is_nan() || f.is_inf() {
     return None
   }
   if f.floor() != f {
     return None
   }
-  if f < MIN_INT64_DBL || f >= MAX_INT64_BOUND_DBL {
+  if f < MIN_SAFE_INT_DBL || f > MAX_SAFE_INT_DBL {
     return None
   }
-  let i = f.to_int64()
-  Some(i)
+  if f == 0.0 {
+    Some(0L)
+  } else {
+    Some(f.to_int64())
+  }
 }
 
 ///|
-/// Convert a Value to a bitwise Int64 (Int or exact-integer Float).
-pub fn to_bitwise_int(v : Value) -> Int64? {
-  match v {
-    Int(i) => Some(i)
-    Float(f) => float_to_int64_exact(f)
-    _ => None
+/// Convert a Double to a signed 32-bit integer (JS `ToInt32` semantics):
+/// NaN/±inf/±0 -> 0; finite values truncate toward zero and wrap modulo 2^32.
+pub fn double_to_int32(f : Double) -> Int32 {
+  if f.is_nan() || f.is_inf() || f == 0.0 {
+    return 0
   }
+  let t = if f < 0.0 { f.ceil() } else { f.floor() }
+  let m = t % 4294967296.0
+  let u = if m < 0.0 { m + 4294967296.0 } else { m }
+  let s = if u >= 2147483648.0 { u - 4294967296.0 } else { u }
+  s.to_int()
 }
 
 ///|
@@ -89,14 +105,13 @@ pub fn value_to_key(v : Value) -> TableKey? {
   match v {
     Nil => None
     Bool(b) => Some(TableKey::Bool(b))
-    Int(i) => Some(TableKey::Int(i))
-    Float(f) =>
+    Num(f) =>
       if f.is_nan() {
         None
       } else {
-        match float_to_int64_exact(f) {
+        match double_to_safe_int(f) {
           Some(i) => Some(TableKey::Int(i))
-          None => Some(TableKey::Float(f))
+          None => Some(TableKey::Num(f))
         }
       }
     Str(s) => Some(TableKey::Str(s))
@@ -111,8 +126,8 @@ pub fn value_to_key(v : Value) -> TableKey? {
 /// Reconstruct a Value for a TableKey (reference keys are looked up via `key_vals`).
 fn key_to_value(k : TableKey, key_vals : Map[TableKey, Value]) -> Value {
   match k {
-    Int(i) => Value::Int(i)
-    Float(f) => Value::Float(f)
+    Int(i) => Value::Num(i.to_double())
+    Num(f) => Value::Num(f)
     Bool(b) => Value::Bool(b)
     Str(s) => Value::Str(s)
     _ =>
@@ -225,15 +240,14 @@ fn ZTable::recompute_max_pos(self : ZTable) -> Unit {
 }
 
 ///|
-/// Exact raw span: `1 + max stored non-negative Int64 key`, or `0` if none.
-/// Raises `"table span overflow"` if `Int64::MAX_VALUE` is stored.
+/// Exact raw span: `1 + max stored non-negative safe integer key`, or `0` if none.
 pub fn ZTable::raw_span(self : ZTable) -> Int64 raise ZuaErr {
   if self.span_dirty {
     self.recompute_max_pos()
   }
   if !self.has_max_pos {
     0L
-  } else if self.max_pos_key == @int64.MAX_VALUE {
+  } else if self.max_pos_key > MAX_SAFE_INT {
     raise err_str("table span overflow")
   } else {
     self.max_pos_key + 1L
@@ -344,7 +358,7 @@ pub fn ZTable::raw_entries(self : ZTable) -> Array[(Value, Value)] {
   for i = 0; i < self.arr.length(); i = i + 1 {
     match self.arr[i] {
       Nil => ()
-      v => out.push((Value::Int(i.to_int64()), v))
+      v => out.push((Value::Num(i.to_double()), v))
     }
   }
   self.hash.each(fn(k, v) { out.push((key_to_value(k, self.ref_keys), v)) })
@@ -478,7 +492,7 @@ pub fn type_name(v : Value) -> String {
   match v {
     Nil => "nil"
     Bool(_) => "boolean"
-    Int(_) | Float(_) => "number"
+    Num(_) => "number"
     Str(_) => "string"
     Table(_) => "table"
     Closure(_) | NativeFn(_) => "function"
@@ -514,8 +528,9 @@ fn int64_to_hex(n : Int64) -> String {
 }
 
 ///|
-/// Format a Double matching Lua output (e.g. `1.0`, `2.5`, `inf`, `-inf`, `nan`).
-fn format_float(f : Double) -> String {
+/// Format a Double for display: exact safe integers omit `.0`, `-0.0` prints `0`,
+/// and special values print `nan`, `inf`, `-inf`.
+fn format_num(f : Double) -> String {
   if f.is_nan() {
     "nan"
   } else if f.is_pos_inf() {
@@ -523,25 +538,11 @@ fn format_float(f : Double) -> String {
   } else if f.is_neg_inf() {
     "-inf"
   } else if f == 0.0 {
-    if f.reinterpret_as_int64() < 0L {
-      "-0.0"
-    } else {
-      "0.0"
-    }
+    "0"
   } else {
-    let s = f.to_string()
-    let mut has_dot_or_exp = false
-    for i = 0; i < s.length(); i = i + 1 {
-      let c = s[i]
-      if c == '.' || c == 'e' || c == 'E' {
-        has_dot_or_exp = true
-        break
-      }
-    }
-    if has_dot_or_exp {
-      s
-    } else {
-      s + ".0"
+    match double_to_safe_int(f) {
+      Some(i) => i.to_string()
+      None => f.to_string()
     }
   }
 }
@@ -553,8 +554,7 @@ pub fn format_value(v : Value) -> String {
     Nil => "nil"
     Bool(true) => "true"
     Bool(false) => "false"
-    Int(i) => i.to_string()
-    Float(f) => format_float(f)
+    Num(f) => format_num(f)
     Str(b) => bytes_to_string_lossy(b)
     Table(t) => "table: 0x" + int64_to_hex(t.id)
     Closure(c) => "function: 0x" + int64_to_hex(c.id)

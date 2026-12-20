@@ -166,6 +166,15 @@ pub(all) struct Block {
 }
 
 ///|
+/// A single suffix step in a short-circuiting optional chain (`?.` / `?[...]`).
+#derive(Eq, @debug.Debug)
+pub(all) enum ChainStep {
+  Index(Expr, Int32)
+  OptIndex(Expr, Int32)
+  Call(Array[Field], Int32)
+}
+
+///|
 /// Statements in a body.
 #derive(Eq, @debug.Debug)
 pub(all) enum Stmt {
@@ -173,6 +182,7 @@ pub(all) enum Stmt {
   Assign(Target, Expr, Int32)
   Update(Target, UpdateOp, Expr, Int32)
   Call(Expr, Array[Field], Int32)
+  OptCall(Expr, Array[ChainStep], Int32)
   Control(Control)
   Return(Expr?, Int32)
   Yield(Expr, Int32) // `=> expr`
@@ -186,14 +196,14 @@ pub(all) enum Stmt {
 pub(all) enum Expr {
   Nil(Int32)
   Bool(Bool, Int32)
-  Int(Int64, Int32)
-  Float(Double, Int32)
+  Num(Double, Int32)
   Str(Bytes, Int32)
   Name(Ident)
   Paren(Expr, Int32)
   Fn(FnLit)
   Table(Array[Field], Int32)
   Index(Expr, Expr, Int32)
+  OptChain(Expr, Array[ChainStep], Int32)
   Call(Expr, Array[Field], Int32)
   Unary(UnOp, Expr, Int32)
   Binary(BinOp, Expr, Expr, Int32)
@@ -206,12 +216,12 @@ pub fn Expr::line(self : Expr) -> Int32 {
   match self {
     Nil(l)
     | Bool(_, l)
-    | Int(_, l)
-    | Float(_, l)
+    | Num(_, l)
     | Str(_, l)
     | Paren(_, l)
     | Table(_, l)
     | Index(_, _, l)
+    | OptChain(_, _, l)
     | Call(_, _, l)
     | Unary(_, _, l)
     | Binary(_, _, _, l) => l

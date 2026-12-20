@@ -6,33 +6,27 @@ import {
 }
 
 // Values
+pub const MAX_SAFE_INT : Int64 = 9007199254740991
+
 pub const MAX_SPREAD_ARGS : Int64 = 1048576
+
+pub const MIN_SAFE_INT : Int64 = -9007199254740991
 
 pub fn bind_args(VM, Array[Bytes], Bool, Array[Value], ZTable?) -> (Array[Value], ZTable?) raise ZuaErr
 
 pub fn bytes_to_string_lossy(Bytes) -> String
 
-pub fn eq_int_float(Int64, Double) -> Bool
+pub fn double_to_int32(Double) -> Int32
+
+pub fn double_to_safe_int(Double) -> Int64?
 
 pub fn err_str(String) -> ZuaErr
-
-pub fn float_to_int64_exact(Double) -> Int64?
 
 pub fn format_value(Value) -> String
 
 pub fn get_metamethod(Value, String) -> Value
 
 pub fn is_truthy(Value) -> Bool
-
-pub fn lt_float_int(Double, Int64) -> Bool
-
-pub fn lt_int_float(Int64, Double) -> Bool
-
-pub fn num_le(Value, Value) -> Bool
-
-pub fn num_lt(Value, Value) -> Bool
-
-pub fn to_bitwise_int(Value) -> Int64?
 
 pub fn type_name(Value) -> String
 
@@ -76,7 +70,7 @@ pub(all) enum ResumeResult {
 #derive(Eq, Hash)
 pub(all) enum TableKey {
   Int(Int64)
-  Float(Double)
+  Num(Double)
   Bool(Bool)
   Str(Bytes)
   Table(Int64)
@@ -157,8 +151,7 @@ pub fn VM::val_lt(Self, Value, Value) -> Bool raise ZuaErr
 pub(all) enum Value {
   Nil
   Bool(Bool)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
   Table(ZTable)
   Closure(ZClosure)

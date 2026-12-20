@@ -337,7 +337,8 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
 }
 
 ///|
-/// Parses a hexadecimal number literal (already known to start with `0x`/`0X`).
+/// Parses a hexadecimal number literal (already known to start with `0x`/`0X`)
+/// into an IEEE 754 `Double`.
 fn parse_hex_number(
   raw : String,
   line : Int32,
@@ -348,32 +349,7 @@ fn parse_hex_number(
   if i >= n {
     raise @token.LexError(line, "malformed number " + raw)
   }
-  let mut has_dot = false
-  let mut has_exp = false
-  let mut j = i
-  while j < n {
-    let c = chars[j]
-    if c == '.' {
-      has_dot = true
-    } else if c == 'p' || c == 'P' {
-      has_exp = true
-    }
-    j += 1
-  }
-  if !has_dot && !has_exp {
-    let mut acc : UInt64 = 0UL
-    while i < n {
-      match hex_value(chars[i]) {
-        Some(v) => {
-          acc = (acc << 4) | v.to_uint64()
-          i += 1
-        }
-        None => raise @token.LexError(line, "malformed number " + raw)
-      }
-    }
-    return Int(acc.reinterpret_as_int64())
-  }
-  // Hex float: 0[xX] (H+ ['.' H*] | '.' H+) ([pP] [+-]? D+)?
+  // Hex number: 0[xX] (H+ ['.' H*] | '.' H+) ([pP] [+-]? D+)?
   let int_digits : Array[Int32] = []
   let frac_digits : Array[Int32] = []
   while i < n {
@@ -426,7 +402,7 @@ fn parse_hex_number(
   if i != n {
     raise @token.LexError(line, "malformed number " + raw)
   }
-  Float(hex_digits_to_double(int_digits, frac_digits, exp_val))
+  Num(hex_digits_to_double(int_digits, frac_digits, exp_val))
 }
 
 ///|
@@ -562,10 +538,8 @@ fn parse_dec_number(
     int_digits += 1
     i += 1
   }
-  let mut is_float = false
   let mut frac_digits = 0
   if i < n && chars[i] == '.' {
-    is_float = true
     i += 1
     while i < n && is_digit(chars[i]) {
       if first_nz < 0 && chars[i] != '0' {
@@ -581,7 +555,6 @@ fn parse_dec_number(
   }
   let mut exp_val = 0
   if i < n && (chars[i] == 'e' || chars[i] == 'E') {
-    is_float = true
     i += 1
     let mut neg = false
     if i < n && (chars[i] == '+' || chars[i] == '-') {
@@ -606,15 +579,8 @@ fn parse_dec_number(
   if i != n {
     raise @token.LexError(line, "malformed number " + raw)
   }
-  if !is_float {
-    try @string.parse_int64(raw, radix=10) catch {
-      _ => ()
-    } noraise {
-      v => return Int(v)
-    }
-  }
   if first_nz < 0 {
-    return Float(0.0)
+    return Num(0.0)
   }
   let d = @string.parse_double(raw) catch {
     _ => {
@@ -627,7 +593,7 @@ fn parse_dec_number(
       }
     }
   }
-  Float(d)
+  Num(d)
 }
 
 ///|
@@ -770,6 +736,14 @@ fn Lexer::scan_operator(self : Lexer) -> @token.TokenKind raise @token.LexError 
     ('|', Some('=')) => {
       self.pos += 2
       return PipeEq
+    }
+    ('?', Some('.')) => {
+      self.pos += 2
+      return QuestionDot
+    }
+    ('?', Some('[')) => {
+      self.pos += 2
+      return QuestionLBracket
     }
     _ => ()
   }

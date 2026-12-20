@@ -29,8 +29,7 @@ pub(all) suberror CompileError {
 pub(all) enum ConstVal {
   Nil
   Bool(Bool)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
   KeyList(Array[Bytes])
 }
@@ -84,6 +83,7 @@ pub(all) enum Op {
   JumpIfTrue(Int32, Int32)
   JumpIfNotNil(Int32, Int32)
   JumpIfNil(Int32, Int32)
+  JumpIfNotTable(Int32, Int32)
   ForPrep(Int32, Int32)
   ForLoop(Int32, Int32)
   Call(Int32, Int32, Int32)

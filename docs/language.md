@@ -8,7 +8,9 @@ Zua is a small embeddable language built around lexical bindings, closures, zero
 
 Every expression, function call, control-flow construct, and body in Zua evaluates to a **single value** (defaulting to `nil`). There are no multi-value result lists. To return multiple values from a function, return a table—conventionally a positional table like `{a, b}` for values callers always destructure, with named keys for optional or extra properties—and destructure it at the call site with `const {a, b} = f(...)` or spread it into another table or call with `...f(...)`.
 
-**Tables** are mutable sparse maps. A table's *raw span* is `1 + max_key` over its stored non-negative integer keys, or `0` if it has none. A key storing `false` counts toward the span. Structural operations inspect raw entries and raw span directly, bypassing `__index` and `__len`.
+Zua has a single number representation: IEEE 754 64-bit `Double` (53-bit exact integer mantissa, exact safe integers in `[-9007199254740991, 9007199254740991]`, i.e., `±(2^53 - 1)`). There is no integer/float subtype split. `tostring` prints exact safe integers without `.0` (`1` and `1.0` both format as `"1"`, `-0.0` as `"0"`), non-integers as decimal floats (`2.5`), and specials as `inf`, `-inf`, and `nan`.
+
+**Tables** are mutable sparse maps whose positional integer keys are non-negative safe integers in `[0, 2^53 - 1]`. A table's *raw span* is `1 + max_key` over its stored non-negative safe integer keys, or `0` if it has none. A key storing `false` counts toward the span. Structural operations inspect raw entries and raw span directly, bypassing `__index` and `__len`.
 
 Parentheses `(e)` are purely for grouping—there is no result-clamping rule, and `return (f())` is a proper tail call just like `return f()`. In table constructors and call argument lists, every positional entry evaluates to exactly one value and advances the cursor by `1` (including `nil`, which deletes any prior entry at that index). There is no "last expression expands" rule.
 
@@ -71,11 +73,11 @@ Labels have the form `@name:` before a loop or `do`. Unlabeled `break` and `cont
 
 An exit abandons any enclosing expression after earlier side effects have already run. In `f(a(), if c then return 1 end)`, `a()` runs first; if `c` is truthy, the function returns `1` without calling `f`.
 
-A call is a proper tail call when its value passes straight to the enclosing function's caller with no remaining work or cleanup. Both branches in `=> if c then => f() else => g() end` at the end of a function, as well as `return (f())`, are tail calls. `const x = do => f() end` and calls inside scopes with pending `const close` or iterator handles are not.
+A call is a proper tail call when its value passes straight to the enclosing function's caller with no remaining work or cleanup. Both branches in `=> if c then => f() else => g() end` at the end of a function, as well as `return (f())`, are tail calls. `return obj?.handler(x)` is also a proper tail call when `obj` is a table (with no active close handlers). `const x = do => f() end` and calls inside scopes with pending `const close` or iterator handles are not.
 
 ### Loops
 
-Numeric `for` is half-open `[start, stop)`: `for i = 0, n do ... end` visits `0` through `n - 1` for positive integer `n`. Positive steps run while `i < stop`, negative steps while `i > stop`, and the default step is `1`. A zero step raises an error. Integer stepping checks for wrap-around at bounds.
+Numeric `for` is half-open `[start, stop)`: `for i = 0, n do ... end` visits `0` through `n - 1` for positive integer `n`. Positive steps run while `i < stop`, negative steps while `i > stop`, and the default step is `1`. A zero step raises an error. Stepping stops when floating-point rounding prevents progress toward `stop`.
 
 Generic `for target in expr do ... end` accepts a single target (name, `_`, or destructuring pattern such as `for {k, v} in iter do`). `expr` evaluates once to a single zero-argument callable iterator; if the iterator is a table with a `__close` metamethod, `for` automatically registers it for scope cleanup when the loop exits. Each iteration calls the iterator with no arguments; returning `nil` ends the loop, and otherwise the returned value binds `target`.
 
@@ -101,6 +103,24 @@ Later writes to the same key win, including writing `nil` to delete an earlier e
 ```
 
 `#t` returns raw span unless overridden by `__len`. Strings return byte length. Nonrepresentable spans or shifted key overflows raise runtime errors rather than corrupting memory.
+
+### Conditional indexing
+
+`?.` (conditional field access) and `?[expr]` (conditional key access) guard table lookups and trailing chains. Bare `?` is not a valid token.
+
+If the base is **not** a table (`nil`, booleans, numbers, strings, functions, threads—tables are the only indexable type in Zua), the entire remaining suffix chain (`.field`, `[key]`, `?.field`, `?[key]`, `(args)`) short-circuits immediately to `nil` without evaluating subsequent keys or call arguments. This handles both nil-guarding and table-guarding in `if`/`elseif` chains:
+
+```lua
+if x?.tag == "ok" then
+    print(x.value)
+end
+```
+
+If the base **is** a table, indexing proceeds normally (respecting `__index` metamethods). If a table lookup yields `nil`, a subsequent unconditional `.field` or `[key]` still errors—use `?.` or `?[` again to guard nested levels.
+
+Parentheses delimit the short-circuit chain: `(a?.b).c` evaluates `a?.b` first and then unconditionally indexes `.c`. Call chains starting with conditional indexing (`obj?.on_done(val)`) are valid call statements, and `return obj?.handler(x)` is a proper tail call when `obj` is a table (with no active close handlers).
+
+Conditional indexing cannot be used as an assignment or compound-update destination (`a?.b = 1`, `a?.b.c = 1`, and `a?.b += 1` are parse errors).
 
 ### Signatures and binding
 
@@ -194,7 +214,8 @@ On a cache miss, the module is marked as loading and invoked with no arguments. 
 ## Operators
 
 - Strings and numbers never coerce automatically: `"2" == 2` is `false`, and `"2" + 1` and `"n=" .. 2` are type errors.
-- `!=` replaces `~=`. Bitwise operators follow Lua (`&`, `|`, `~`, `<<`, `>>`); XOR has no compound assignment form.
+- Arithmetic (`+`, `-`, `*`, `/`, `//` floor division `floor(a / b)`, `%` Lua floor modulo, `^`, unary `-`) operates on IEEE 754 `Double`s (for example, `1 / 0` and `1 // 0` produce `inf`, and `0 / 0` produces `nan`).
+- `!=` replaces `~=`. Bitwise operators (`&`, `|`, `~` binary XOR, `~` unary NOT, `<<`, `>>`) follow JS 32-bit signed integer (`ToInt32`) semantics: finite operands truncate toward zero and wrap modulo `2^32` into signed 32-bit ints (`NaN`/`±inf` become `0`), shift counts are masked by `& 31`, and `>>` is arithmetic (sign-extending) right shift. Non-number operands fall back to metamethods (`__band`, `__bor`, `__bxor`, `__bnot`, `__shl`, `__shr`) or raise a type error. XOR has no compound assignment form.
 - Arithmetic, bitwise, concatenation, and length metamethods may return any type. Comparisons coerce metamethod results by truthiness and always return booleans; `!=` evaluates `not (a == b)`.
 - Unary metamethods (`__unm`, `__bnot`, `__len`) receive a single operand.
 - `__call` receives the called object first, followed by the call's arguments under normal parameter binding.
@@ -211,7 +232,7 @@ Standard modules are loaded via `require`. Sequence indices and byte offsets are
 ### Modules
 
 - `std.io`: `print(...values)` writes positional arguments separated by tabs and a trailing newline.
-- `std.math`: single-argument `abs`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos`, `tan`, `type`, `tointeger` (parameter `x`), variadic positional `min` and `max`, and constants `pi`, `huge`, `mininteger`, `maxinteger`.
+- `std.math`: single-argument `abs`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos`, `tan` (parameter `x`), variadic positional `min` and `max`, and constants `pi`, `huge`, `mininteger` (`-(2^53 - 1)`), and `maxinteger` (`2^53 - 1`).
 - `std.coroutine`:
   - `create(f)` — returns a new coroutine thread.
   - `resume(thread, ...args)` — first resume forwards `...args` (positional and/or named) to `f`; subsequent resumes accept at most one value (default `nil`). Returns `{true, value}` on yield or return, or `{false, err}` on error.

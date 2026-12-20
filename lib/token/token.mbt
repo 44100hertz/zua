@@ -4,8 +4,7 @@
 pub(all) enum TokenKind {
   // Literals & identifiers
   Name(String)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
 
   // Keywords
@@ -56,6 +55,8 @@ pub(all) enum TokenKind {
   CaretEq // ^=
   AmpEq // &=
   PipeEq // |=
+  QuestionDot // ?.
+  QuestionLBracket // ?[
 
   // Single-char operators & punctuation
   Plus // +

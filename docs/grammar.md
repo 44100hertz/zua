@@ -14,11 +14,11 @@ Whitespace (including newlines) separates tokens and is otherwise ignored. Comme
 
 ```
 ...  ..=  //=  <<=  >>=
-=>  ==  !=  <=  >=  <<  >>  //  ..  +=  -=  *=  /=  %=  ^=  &=  |=
+=>  ==  !=  <=  >=  <<  >>  //  ..  +=  -=  *=  /=  %=  ^=  &=  |=  ?.  ?[
 +  -  *  /  %  ^  #  &  ~  |  <  >  =  (  )  {  }  [  ]  ;  :  ,  .  @
 ```
 
-`~=` is lexed as a single token and rejected with a message pointing to `!=`.
+`~=` is lexed as a single token and rejected with a message pointing to `!=`. Bare `?` is not a valid token.
 
 ## EBNF
 
@@ -69,7 +69,7 @@ pfield      = target [ "=" expr ]                     (* positional *)
 assign      = desttarget "=" expr ;
 desttarget  = dest | destpattern ;
 destpattern = pattern ;                    (* recursively replaces target with desttarget *)
-dest        = Name | suffixedexp ( "." Name | "[" expr "]" ) ;
+dest        = Name | suffixedexp ( "." Name | "[" expr "]" ) ;  (* no ?. or ?[ in chain *)
 update      = dest updateop expr ;
 updateop    = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^="
             | "..=" | "&=" | "|=" | "<<=" | ">>=" ;
@@ -92,7 +92,7 @@ powexp      = simpleexp [ "^" unexp ] ;
 simpleexp   = "nil" | "true" | "false" | Numeral | String
             | fnlit | table | ifexp | [ labeldef ] block
             | suffixedexp ;
-suffixedexp = primaryexp { "." Name | "[" expr "]" | args } ;
+suffixedexp = primaryexp { "." Name | "[" expr "]" | "?." Name | "?[" expr "]" | args } ;
 primaryexp  = Name | "(" expr ")" ;
 
 fnlit       = "fn" "(" [ params ] ")" body "end" ;
@@ -113,7 +113,7 @@ field       = expr
 
 ## Parsing rules
 
-1. **Greedy suffixes.** A name or parenthesized expression consumes all following `.`, `[...]`, and `(...)` suffixes. A statement ending in a call is a call statement; an assignment or update destination must be a bare name or end in a field or index. Thus `x = f` followed by `(g)()` parses as `x = f(g)()`; write `x = f; (g)()` for two statements.
+1. **Greedy suffixes.** A name or parenthesized expression consumes all following `.`, `[...]`, `?.`, `?[...]`, and `(...)` suffixes. A statement ending in a call (including chains starting with conditional indexing, such as `obj?.on_done(val)`) is a call statement; an assignment or update destination must be a bare name or end in an unconditional field or index with no `?.` or `?[` anywhere in the chain (`a?.b = 1`, `a?.b.c = 1`, and `a?.b += 1` are parse errors). Parentheses delimit a conditional short-circuit chain: `(a?.b).c` evaluates `a?.b` first and then unconditionally indexes `.c`. Thus `x = f` followed by `(g)()` parses as `x = f(g)()`; write `x = f; (g)()` for two statements.
 2. **Greedy `until` test.** `until` parses a full expression: `const x = repeat break 1 until true and false` parses the test as `true and false`. Parenthesize the loop to apply an outer operator: `(repeat break 1 until true) and false`.
 3. **Statement starts.** Only names and parenthesized expressions accept suffixes (write `(fn() end)()` to call a literal). A statement starting with `{` begins a destructuring assignment. Inside a field list, `Name ":"` begins a keyed field.
 4. **Contextual modifiers.** After `const`, `rec` or `close` is treated as a modifier only when immediately followed by another `Name`. `const rec = 1` and `const close = api.close` are ordinary declarations.

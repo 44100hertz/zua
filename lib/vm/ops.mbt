@@ -25,89 +25,6 @@ fn get_bin_metamethod(a : Value, b : Value, name : String) -> Value {
 }
 
 ///|
-/// Exact numeric `<` between Int64 and Double with no rounding errors.
-pub fn lt_int_float(i : Int64, f : Double) -> Bool {
-  if f.is_nan() {
-    false
-  } else if f >= MAX_INT64_BOUND_DBL {
-    true
-  } else if f < MIN_INT64_DBL {
-    false
-  } else {
-    let fl = f.floor()
-    let fi = fl.to_int64()
-    if fl == f {
-      i < fi
-    } else {
-      i <= fi
-    }
-  }
-}
-
-///|
-/// Exact numeric `<` between Double and Int64 with no rounding errors.
-pub fn lt_float_int(f : Double, i : Int64) -> Bool {
-  if f.is_nan() {
-    false
-  } else if f < MIN_INT64_DBL {
-    true
-  } else if f >= MAX_INT64_BOUND_DBL {
-    false
-  } else {
-    let cl = f.ceil()
-    let fi = cl.to_int64()
-    if cl == f {
-      fi < i
-    } else {
-      fi <= i
-    }
-  }
-}
-
-///|
-/// Exact numeric `==` between Int64 and Double.
-pub fn eq_int_float(i : Int64, f : Double) -> Bool {
-  match float_to_int64_exact(f) {
-    Some(fi) => fi == i
-    None => false
-  }
-}
-
-///|
-/// Exact numeric `<` between two numeric Values (Int/Float).
-pub fn num_lt(a : Value, b : Value) -> Bool {
-  match (a, b) {
-    (Int(ia), Int(ib)) => ia < ib
-    (Float(fa), Float(fb)) => fa < fb
-    (Int(ia), Float(fb)) => lt_int_float(ia, fb)
-    (Float(fa), Int(ib)) => lt_float_int(fa, ib)
-    _ => false
-  }
-}
-
-///|
-/// Exact numeric `<=` between two numeric Values (Int/Float).
-pub fn num_le(a : Value, b : Value) -> Bool {
-  match (a, b) {
-    (Int(ia), Int(ib)) => ia <= ib
-    (Float(fa), Float(fb)) => fa <= fb
-    (Int(ia), Float(fb)) => !fb.is_nan() && !lt_float_int(fb, ia)
-    (Float(fa), Int(ib)) => !fa.is_nan() && !lt_int_float(ib, fa)
-    _ => false
-  }
-}
-
-///|
-/// Convert a numeric Value (Int/Float) to Double.
-fn num_to_double(v : Value) -> Double? {
-  match v {
-    Int(i) => Some(i.to_double())
-    Float(f) => Some(f)
-    _ => None
-  }
-}
-
-///|
 /// Compare two Bytes lexicographically (unsigned byte order).
 fn bytes_cmp(a : Bytes, b : Bytes) -> Int32 {
   let la = a.length()
@@ -132,72 +49,15 @@ fn bytes_cmp(a : Bytes, b : Bytes) -> Int32 {
 }
 
 ///|
-/// Lua floor integer division. Caller must ensure `b != 0L`.
-fn int_idiv(a : Int64, b : Int64) -> Int64 {
-  if b == -1L {
-    // Handles INT64_MIN // -1 == INT64_MIN in two's complement
-    0L - a
-  } else {
-    let q = a / b
-    let r = a % b
-    if r != 0L && (a < 0L) != (b < 0L) {
-      q - 1L
-    } else {
-      q
-    }
-  }
-}
-
-///|
-/// Lua floor integer modulo. Caller must ensure `b != 0L`.
-fn int_mod(a : Int64, b : Int64) -> Int64 {
-  if b == -1L {
-    0L
-  } else {
-    let r = a % b
-    if r != 0L && (a < 0L) != (b < 0L) {
-      r + b
-    } else {
-      r
-    }
-  }
-}
-
-///|
-/// Lua float modulo (`luaV_modf`).
+/// Lua floor modulo on IEEE 754 Doubles.
 fn float_mod(a : Double, b : Double) -> Double {
   let m = a % b
-  if m * b < 0.0 {
+  if m == 0.0 {
+    0.0
+  } else if m * b < 0.0 {
     m + b
   } else {
     m
-  }
-}
-
-///|
-/// Logical left shift matching Lua 5.3+ (negative shift shifts right; |shift| >= 64 -> 0).
-fn shift_left(a : Int64, b : Int64) -> Int64 {
-  if b < 0L {
-    if b <= -64L {
-      0L
-    } else {
-      let s = (0L - b).to_int()
-      (a.reinterpret_as_uint64() >> s).reinterpret_as_int64()
-    }
-  } else if b >= 64L {
-    0L
-  } else {
-    a << b.to_int()
-  }
-}
-
-///|
-/// Logical right shift matching Lua 5.3+ (negative shift shifts left; |shift| >= 64 -> 0).
-fn shift_right(a : Int64, b : Int64) -> Int64 {
-  if b == @int64.MIN_VALUE {
-    0L
-  } else {
-    shift_left(a, 0L - b)
   }
 }
 
@@ -251,22 +111,18 @@ pub fn VM::call_close_metamethod(
 /// Perform `a + b` with no string/number coercion.
 pub fn VM::op_add(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
   match (a, b) {
-    (Int(ia), Int(ib)) => Value::Int(ia + ib)
+    (Num(fa), Num(fb)) => Value::Num(fa + fb)
     _ =>
-      match (num_to_double(a), num_to_double(b)) {
-        (Some(fa), Some(fb)) => Value::Float(fa + fb)
-        _ =>
-          match get_bin_metamethod(a, b, "__add") {
-            Nil =>
-              raise err_str(
-                "attempt to perform arithmetic on a " +
-                type_name(a) +
-                " value and a " +
-                type_name(b) +
-                " value",
-              )
-            mm => self.call_bin_mm(mm, a, b)
-          }
+      match get_bin_metamethod(a, b, "__add") {
+        Nil =>
+          raise err_str(
+            "attempt to perform arithmetic on a " +
+            type_name(a) +
+            " value and a " +
+            type_name(b) +
+            " value",
+          )
+        mm => self.call_bin_mm(mm, a, b)
       }
   }
 }
@@ -275,22 +131,18 @@ pub fn VM::op_add(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
 /// Perform `a - b` with no string/number coercion.
 pub fn VM::op_sub(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
   match (a, b) {
-    (Int(ia), Int(ib)) => Value::Int(ia - ib)
+    (Num(fa), Num(fb)) => Value::Num(fa - fb)
     _ =>
-      match (num_to_double(a), num_to_double(b)) {
-        (Some(fa), Some(fb)) => Value::Float(fa - fb)
-        _ =>
-          match get_bin_metamethod(a, b, "__sub") {
-            Nil =>
-              raise err_str(
-                "attempt to perform arithmetic on a " +
-                type_name(a) +
-                " value and a " +
-                type_name(b) +
-                " value",
-              )
-            mm => self.call_bin_mm(mm, a, b)
-          }
+      match get_bin_metamethod(a, b, "__sub") {
+        Nil =>
+          raise err_str(
+            "attempt to perform arithmetic on a " +
+            type_name(a) +
+            " value and a " +
+            type_name(b) +
+            " value",
+          )
+        mm => self.call_bin_mm(mm, a, b)
       }
   }
 }
@@ -299,31 +151,27 @@ pub fn VM::op_sub(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
 /// Perform `a * b` with no string/number coercion.
 pub fn VM::op_mul(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
   match (a, b) {
-    (Int(ia), Int(ib)) => Value::Int(ia * ib)
+    (Num(fa), Num(fb)) => Value::Num(fa * fb)
     _ =>
-      match (num_to_double(a), num_to_double(b)) {
-        (Some(fa), Some(fb)) => Value::Float(fa * fb)
-        _ =>
-          match get_bin_metamethod(a, b, "__mul") {
-            Nil =>
-              raise err_str(
-                "attempt to perform arithmetic on a " +
-                type_name(a) +
-                " value and a " +
-                type_name(b) +
-                " value",
-              )
-            mm => self.call_bin_mm(mm, a, b)
-          }
+      match get_bin_metamethod(a, b, "__mul") {
+        Nil =>
+          raise err_str(
+            "attempt to perform arithmetic on a " +
+            type_name(a) +
+            " value and a " +
+            type_name(b) +
+            " value",
+          )
+        mm => self.call_bin_mm(mm, a, b)
       }
   }
 }
 
 ///|
-/// Perform `a / b` (always produces Float when both operands are numbers).
+/// Perform `a / b`.
 pub fn VM::op_div(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (num_to_double(a), num_to_double(b)) {
-    (Some(fa), Some(fb)) => Value::Float(fa / fb)
+  match (a, b) {
+    (Num(fa), Num(fb)) => Value::Num(fa / fb)
     _ =>
       match get_bin_metamethod(a, b, "__div") {
         Nil =>
@@ -340,68 +188,50 @@ pub fn VM::op_div(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
 }
 
 ///|
-/// Perform `a // b` (Lua floor division; preserves Int when both operands are Int).
+/// Perform `a // b` (floor division).
 pub fn VM::op_idiv(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
   match (a, b) {
-    (Int(ia), Int(ib)) =>
-      if ib == 0L {
-        raise err_str("attempt to divide by zero")
-      } else {
-        Value::Int(int_idiv(ia, ib))
-      }
+    (Num(fa), Num(fb)) => Value::Num((fa / fb).floor())
     _ =>
-      match (num_to_double(a), num_to_double(b)) {
-        (Some(fa), Some(fb)) => Value::Float((fa / fb).floor())
-        _ =>
-          match get_bin_metamethod(a, b, "__idiv") {
-            Nil =>
-              raise err_str(
-                "attempt to perform arithmetic on a " +
-                type_name(a) +
-                " value and a " +
-                type_name(b) +
-                " value",
-              )
-            mm => self.call_bin_mm(mm, a, b)
-          }
+      match get_bin_metamethod(a, b, "__idiv") {
+        Nil =>
+          raise err_str(
+            "attempt to perform arithmetic on a " +
+            type_name(a) +
+            " value and a " +
+            type_name(b) +
+            " value",
+          )
+        mm => self.call_bin_mm(mm, a, b)
       }
   }
 }
 
 ///|
-/// Perform `a % b` (Lua floor modulo; preserves Int when both operands are Int).
+/// Perform `a % b` (floor modulo).
 pub fn VM::op_mod(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
   match (a, b) {
-    (Int(ia), Int(ib)) =>
-      if ib == 0L {
-        raise err_str("attempt to perform 'n%0'")
-      } else {
-        Value::Int(int_mod(ia, ib))
-      }
+    (Num(fa), Num(fb)) => Value::Num(float_mod(fa, fb))
     _ =>
-      match (num_to_double(a), num_to_double(b)) {
-        (Some(fa), Some(fb)) => Value::Float(float_mod(fa, fb))
-        _ =>
-          match get_bin_metamethod(a, b, "__mod") {
-            Nil =>
-              raise err_str(
-                "attempt to perform arithmetic on a " +
-                type_name(a) +
-                " value and a " +
-                type_name(b) +
-                " value",
-              )
-            mm => self.call_bin_mm(mm, a, b)
-          }
+      match get_bin_metamethod(a, b, "__mod") {
+        Nil =>
+          raise err_str(
+            "attempt to perform arithmetic on a " +
+            type_name(a) +
+            " value and a " +
+            type_name(b) +
+            " value",
+          )
+        mm => self.call_bin_mm(mm, a, b)
       }
   }
 }
 
 ///|
-/// Perform `a ^ b` (always produces Float when both operands are numbers).
+/// Perform `a ^ b`.
 pub fn VM::op_pow(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (num_to_double(a), num_to_double(b)) {
-    (Some(fa), Some(fb)) => Value::Float(@math.pow(fa, fb))
+  match (a, b) {
+    (Num(fa), Num(fb)) => Value::Num(@math.pow(fa, fb))
     _ =>
       match get_bin_metamethod(a, b, "__pow") {
         Nil =>
@@ -438,16 +268,17 @@ pub fn VM::op_concat(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
 }
 
 ///|
-/// Perform binary bitwise op with `__band`/`__bor`/`__bxor`/`__shl`/`__shr` fallback.
+/// Perform 32-bit signed bitwise op with metamethod fallback.
 fn VM::op_bitwise(
   self : VM,
   a : Value,
   b : Value,
   mm_name : String,
-  f : (Int64, Int64) -> Int64,
+  f : (Int32, Int32) -> Int32,
 ) -> Value raise ZuaErr {
-  match (to_bitwise_int(a), to_bitwise_int(b)) {
-    (Some(ia), Some(ib)) => Value::Int(f(ia, ib))
+  match (a, b) {
+    (Num(fa), Num(fb)) =>
+      Value::Num(f(double_to_int32(fa), double_to_int32(fb)).to_double())
     _ =>
       match get_bin_metamethod(a, b, mm_name) {
         Nil =>
@@ -480,20 +311,19 @@ pub fn VM::op_bxor(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
 
 ///|
 pub fn VM::op_shl(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__shl", shift_left)
+  self.op_bitwise(a, b, "__shl", fn(x, y) { x << (y & 31) })
 }
 
 ///|
 pub fn VM::op_shr(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__shr", shift_right)
+  self.op_bitwise(a, b, "__shr", fn(x, y) { x >> (y & 31) })
 }
 
 ///|
 /// Unary `-v` (`__unm` receives 1 operand).
 pub fn VM::op_neg(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
-    Int(i) => Value::Int(0L - i)
-    Float(f) => Value::Float(-f)
+    Num(f) => Value::Num(-f)
     _ =>
       match get_metamethod(v, "__unm") {
         Nil =>
@@ -506,11 +336,11 @@ pub fn VM::op_neg(self : VM, v : Value) -> Value raise ZuaErr {
 }
 
 ///|
-/// Unary `~v` (`__bnot` receives 1 operand).
+/// Unary `~v` (32-bit signed bitwise NOT; `__bnot` receives 1 operand).
 pub fn VM::op_bnot(self : VM, v : Value) -> Value raise ZuaErr {
-  match to_bitwise_int(v) {
-    Some(i) => Value::Int(i.lnot())
-    None =>
+  match v {
+    Num(f) => Value::Num(double_to_int32(f).lnot().to_double())
+    _ =>
       match get_metamethod(v, "__bnot") {
         Nil =>
           raise err_str(
@@ -527,10 +357,10 @@ pub fn VM::op_bnot(self : VM, v : Value) -> Value raise ZuaErr {
 /// Unary `#v` (`__len` receives 1 operand).
 pub fn VM::op_len(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
-    Str(b) => Value::Int(b.length().to_int64())
+    Str(b) => Value::Num(b.length().to_double())
     Table(t) =>
       match get_metamethod(v, "__len") {
-        Nil => Value::Int(t.raw_span())
+        Nil => Value::Num(t.raw_span().to_double())
         mm => self.call_unary_mm(mm, v)
       }
     _ => raise err_str("attempt to get length of a " + type_name(v) + " value")
@@ -543,10 +373,7 @@ pub fn VM::val_eq(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
   match (a, b) {
     (Nil, Nil) => true
     (Bool(ba), Bool(bb)) => ba == bb
-    (Int(ia), Int(ib)) => ia == ib
-    (Float(fa), Float(fb)) => fa == fb
-    (Int(ia), Float(fb)) => eq_int_float(ia, fb)
-    (Float(fa), Int(ib)) => eq_int_float(ib, fa)
+    (Num(fa), Num(fb)) => fa == fb
     (Str(sa), Str(sb)) => sa == sb
     (Closure(ca), Closure(cb)) => ca.id == cb.id
     (NativeFn(na), NativeFn(nb)) => na.id == nb.id
@@ -568,10 +395,7 @@ pub fn VM::val_eq(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
 /// Strict less-than `a < b` (always returns Bool; `__lt` coerced by truthiness).
 pub fn VM::val_lt(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
   match (a, b) {
-    (Int(_), Int(_))
-    | (Float(_), Float(_))
-    | (Int(_), Float(_))
-    | (Float(_), Int(_)) => num_lt(a, b)
+    (Num(fa), Num(fb)) => fa < fb
     (Str(sa), Str(sb)) => bytes_cmp(sa, sb) < 0
     _ =>
       match get_bin_metamethod(a, b, "__lt") {
@@ -588,10 +412,7 @@ pub fn VM::val_lt(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
 /// Less-or-equal `a <= b` (always returns Bool; `__le` coerced by truthiness).
 pub fn VM::val_le(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
   match (a, b) {
-    (Int(_), Int(_))
-    | (Float(_), Float(_))
-    | (Int(_), Float(_))
-    | (Float(_), Int(_)) => num_le(a, b)
+    (Num(fa), Num(fb)) => fa <= fb
     (Str(sa), Str(sb)) => bytes_cmp(sa, sb) <= 0
     _ =>
       match get_bin_metamethod(a, b, "__le") {

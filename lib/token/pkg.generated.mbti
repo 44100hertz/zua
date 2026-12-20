@@ -23,8 +23,7 @@ pub(all) struct Token {
 #derive(Eq, @debug.Debug)
 pub(all) enum TokenKind {
   Name(String)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
   And
   Break
@@ -71,6 +70,8 @@ pub(all) enum TokenKind {
   CaretEq
   AmpEq
   PipeEq
+  QuestionDot
+  QuestionLBracket
   Plus
   Minus
   Star

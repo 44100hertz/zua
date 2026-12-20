@@ -154,6 +154,11 @@ class Zua(ZuaCase):
             'function foo() end',
             'return {x = 1}',
             'return _ENV',
+            'local a = {} a?.b = 1',
+            'local a = {} a?.b.c = 1',
+            'local a = {} a?.b += 1',
+            'local a = {} a?[0] = 1',
+            'local a = {} {a?.b} = {1}',
         ]
         for code in cases:
             with self.subTest(code=code):

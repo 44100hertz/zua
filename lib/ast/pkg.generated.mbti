@@ -46,6 +46,13 @@ pub(all) struct Block {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum ChainStep {
+  Index(Expr, Int32)
+  OptIndex(Expr, Int32)
+  Call(Array[Field], Int32)
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum Control {
   If(Array[IfBranch], Block?, Int32)
   Do(String?, Block, Int32)
@@ -68,14 +75,14 @@ pub(all) enum DeclKind {
 pub(all) enum Expr {
   Nil(Int32)
   Bool(Bool, Int32)
-  Int(Int64, Int32)
-  Float(Double, Int32)
+  Num(Double, Int32)
   Str(Bytes, Int32)
   Name(Ident)
   Paren(Expr, Int32)
   Fn(FnLit)
   Table(Array[Field], Int32)
   Index(Expr, Expr, Int32)
+  OptChain(Expr, Array[ChainStep], Int32)
   Call(Expr, Array[Field], Int32)
   Unary(UnOp, Expr, Int32)
   Binary(BinOp, Expr, Expr, Int32)
@@ -146,6 +153,7 @@ pub(all) enum Stmt {
   Assign(Target, Expr, Int32)
   Update(Target, UpdateOp, Expr, Int32)
   Call(Expr, Array[Field], Int32)
+  OptCall(Expr, Array[ChainStep], Int32)
   Control(Control)
   Return(Expr?, Int32)
   Yield(Expr, Int32)

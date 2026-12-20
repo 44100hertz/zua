@@ -14,11 +14,13 @@ fn extract_positional_only(
       for i = 0; i < entries.length(); i = i + 1 {
         let (k, _v) = entries[i]
         match k {
-          Int(ki) =>
-            if ki >= 0L {
-              if @int64.MAX_VALUE - base_len < ki {
-                raise err_str("table position overflow")
-              }
+          Num(kf) =>
+            match double_to_safe_int(kf) {
+              Some(ki) if ki >= 0L =>
+                if MAX_SAFE_INT - base_len < ki {
+                  raise err_str("table position overflow")
+                }
+              _ => ()
             }
           Str(s) =>
             raise err_str("unexpected argument " + bytes_to_string_lossy(s))
@@ -29,7 +31,7 @@ fn extract_positional_only(
       if span > MAX_SPREAD_ARGS {
         raise err_str("too many arguments")
       }
-      if @int64.MAX_VALUE - base_len < span {
+      if MAX_SAFE_INT + 1L - base_len < span {
         raise err_str("table position overflow")
       }
       let total = (base_len + span).to_int()
@@ -37,7 +39,7 @@ fn extract_positional_only(
         out.push(Value::Nil)
       }
       for i = 0L; i < span; i = i + 1L {
-        let v = tbl.raw_get(Value::Int(i))
+        let v = tbl.raw_get(Value::Num(i.to_double()))
         match v {
           Nil => ()
           _ => out[(base_len + i).to_int()] = v
@@ -240,15 +242,15 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
 
   // std.math
   let math_tbl = self.new_table()
-  math_tbl.raw_set_str("pi", Value::Float(@math.PI))
-  math_tbl.raw_set_str("huge", Value::Float(@double.infinity))
-  math_tbl.raw_set_str("mininteger", Value::Int(@int64.MIN_VALUE))
-  math_tbl.raw_set_str("maxinteger", Value::Int(@int64.MAX_VALUE))
+  math_tbl.raw_set_str("pi", Value::Num(@math.PI))
+  math_tbl.raw_set_str("huge", Value::Num(@double.infinity))
+  math_tbl.raw_set_str("mininteger", Value::Num(MIN_SAFE_INT.to_double()))
+  math_tbl.raw_set_str("maxinteger", Value::Num(MAX_SAFE_INT.to_double()))
 
   let expect_num = fn(name : String, v : Value) -> Double raise ZuaErr {
-    match num_to_double(v) {
-      Some(d) => d
-      None =>
+    match v {
+      Num(d) => d
+      _ =>
         raise err_str(
           "bad argument #1 to '" +
           name +
@@ -263,11 +265,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "abs",
     Value::NativeFn(
       self.make_fixed_fn("abs", ["x"], (_vm, args) => {
-        match args[0] {
-          Int(i) => Value::Int(if i < 0L { 0L - i } else { i })
-          Float(f) => Value::Float(f.abs())
-          _ => raise err_str("bad argument #1 to 'abs' (number expected)")
-        }
+        Value::Num(expect_num("abs", args[0]).abs())
       }),
     ),
   )
@@ -275,17 +273,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "floor",
     Value::NativeFn(
       self.make_fixed_fn("floor", ["x"], (_vm, args) => {
-        match args[0] {
-          Int(i) => Value::Int(i)
-          Float(f) => {
-            let fl = f.floor()
-            match float_to_int64_exact(fl) {
-              Some(i) => Value::Int(i)
-              None => Value::Float(fl)
-            }
-          }
-          _ => raise err_str("bad argument #1 to 'floor' (number expected)")
-        }
+        Value::Num(expect_num("floor", args[0]).floor())
       }),
     ),
   )
@@ -293,17 +281,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "ceil",
     Value::NativeFn(
       self.make_fixed_fn("ceil", ["x"], (_vm, args) => {
-        match args[0] {
-          Int(i) => Value::Int(i)
-          Float(f) => {
-            let cl = f.ceil()
-            match float_to_int64_exact(cl) {
-              Some(i) => Value::Int(i)
-              None => Value::Float(cl)
-            }
-          }
-          _ => raise err_str("bad argument #1 to 'ceil' (number expected)")
-        }
+        Value::Num(expect_num("ceil", args[0]).ceil())
       }),
     ),
   )
@@ -311,7 +289,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "sqrt",
     Value::NativeFn(
       self.make_fixed_fn("sqrt", ["x"], (_vm, args) => {
-        Value::Float(expect_num("sqrt", args[0]).sqrt())
+        Value::Num(expect_num("sqrt", args[0]).sqrt())
       }),
     ),
   )
@@ -319,7 +297,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "exp",
     Value::NativeFn(
       self.make_fixed_fn("exp", ["x"], (_vm, args) => {
-        Value::Float(@math.exp(expect_num("exp", args[0])))
+        Value::Num(@math.exp(expect_num("exp", args[0])))
       }),
     ),
   )
@@ -327,7 +305,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "sin",
     Value::NativeFn(
       self.make_fixed_fn("sin", ["x"], (_vm, args) => {
-        Value::Float(@math.sin(expect_num("sin", args[0])))
+        Value::Num(@math.sin(expect_num("sin", args[0])))
       }),
     ),
   )
@@ -335,7 +313,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "cos",
     Value::NativeFn(
       self.make_fixed_fn("cos", ["x"], (_vm, args) => {
-        Value::Float(@math.cos(expect_num("cos", args[0])))
+        Value::Num(@math.cos(expect_num("cos", args[0])))
       }),
     ),
   )
@@ -343,35 +321,7 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
     "tan",
     Value::NativeFn(
       self.make_fixed_fn("tan", ["x"], (_vm, args) => {
-        Value::Float(@math.tan(expect_num("tan", args[0])))
-      }),
-    ),
-  )
-  math_tbl.raw_set_str(
-    "type",
-    Value::NativeFn(
-      self.make_fixed_fn("math.type", ["x"], (_vm, args) => {
-        match args[0] {
-          Int(_) => Value::Str(@utf8.encode("integer"))
-          Float(_) => Value::Str(@utf8.encode("float"))
-          _ => Value::Nil
-        }
-      }),
-    ),
-  )
-  math_tbl.raw_set_str(
-    "tointeger",
-    Value::NativeFn(
-      self.make_fixed_fn("tointeger", ["x"], (_vm, args) => {
-        match args[0] {
-          Int(i) => Value::Int(i)
-          Float(f) =>
-            match float_to_int64_exact(f) {
-              Some(i) => Value::Int(i)
-              None => Value::Nil
-            }
-          _ => Value::Nil
-        }
+        Value::Num(@math.tan(expect_num("tan", args[0])))
       }),
     ),
   )

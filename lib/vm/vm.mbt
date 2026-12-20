@@ -121,10 +121,18 @@ fn expect_table(v : Value, msg : String) -> ZTable raise ZuaErr {
 }
 
 ///|
-/// Expect an Int64 Value or raise a runtime error.
-fn expect_int(v : Value) -> Int64 raise ZuaErr {
+/// Expect a non-negative table cursor value (`0 ..= MAX_SAFE_INT + 1`).
+fn expect_cursor(v : Value) -> Int64 raise ZuaErr {
   match v {
-    Int(i) => i
+    Num(f) =>
+      if f == 9007199254740992.0 {
+        MAX_SAFE_INT + 1L
+      } else {
+        match double_to_safe_int(f) {
+          Some(i) if i >= 0L => i
+          _ => raise err_str("expected integer cursor")
+        }
+      }
     _ => raise err_str("expected integer cursor")
   }
 }
@@ -202,7 +210,7 @@ pub fn bind_args(
           match rest {
             None =>
               raise err_str("unexpected argument " + excess_idx.to_string())
-            Some(rt) => rt.raw_set(Value::Int(excess_idx), v)
+            Some(rt) => rt.raw_set(Value::Num(excess_idx.to_double()), v)
           }
         }
       }
@@ -221,32 +229,36 @@ pub fn bind_args(
             Nil => ()
             _ =>
               match k {
-                Int(ki) =>
-                  if ki >= 0L {
-                    if @int64.MAX_VALUE - base_pos < ki {
-                      raise err_str("table position overflow")
-                    }
-                    let index = base_pos + ki
-                    if index < nparams.to_int64() {
-                      let slot = index.to_int()
-                      if occupied[slot] {
-                        raise err_str(
-                          "multiple values for " +
-                          bytes_to_string_lossy(param_names[slot]),
-                        )
+                Num(kf) =>
+                  match double_to_safe_int(kf) {
+                    Some(ki) if ki >= 0L => {
+                      if MAX_SAFE_INT - base_pos < ki {
+                        raise err_str("table position overflow")
                       }
-                      bound[slot] = v
-                      occupied[slot] = true
-                    } else {
-                      let excess_idx = index - nparams.to_int64()
-                      match rest {
-                        None =>
+                      let index = base_pos + ki
+                      if index < nparams.to_int64() {
+                        let slot = index.to_int()
+                        if occupied[slot] {
                           raise err_str(
-                            "unexpected argument " + excess_idx.to_string(),
+                            "multiple values for " +
+                            bytes_to_string_lossy(param_names[slot]),
                           )
-                        Some(rt) => rt.raw_set(Value::Int(excess_idx), v)
+                        }
+                        bound[slot] = v
+                        occupied[slot] = true
+                      } else {
+                        let excess_idx = index - nparams.to_int64()
+                        match rest {
+                          None =>
+                            raise err_str(
+                              "unexpected argument " + excess_idx.to_string(),
+                            )
+                          Some(rt) =>
+                            rt.raw_set(Value::Num(excess_idx.to_double()), v)
+                        }
                       }
                     }
+                    _ => ()
                   }
                 Str(sk) => {
                   let mut found_slot = -1
@@ -944,8 +956,7 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           thread.stack[base + dst] = match proto.consts[cidx] {
             Nil => Value::Nil
             Bool(b) => Value::Bool(b)
-            Int(i) => Value::Int(i)
-            Float(f) => Value::Float(f)
+            Num(f) => Value::Num(f)
             Str(s) => Value::Str(s)
             KeyList(_) => Value::Nil
           }
@@ -1071,23 +1082,28 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
         }
         TablePush(tbl_reg, cursor_reg, val_reg) => {
           let tbl = expect_table(thread.stack[base + tbl_reg], "expected table")
-          let cursor = expect_int(thread.stack[base + cursor_reg])
-          tbl.raw_set(Value::Int(cursor), thread.stack[base + val_reg])
-          if cursor == @int64.MAX_VALUE {
+          let cursor = expect_cursor(thread.stack[base + cursor_reg])
+          if cursor > MAX_SAFE_INT {
             raise err_str("table position overflow")
           }
-          thread.stack[base + cursor_reg] = Value::Int(cursor + 1L)
+          tbl.raw_set(
+            Value::Num(cursor.to_double()),
+            thread.stack[base + val_reg],
+          )
+          thread.stack[base + cursor_reg] = Value::Num(
+            (cursor + 1L).to_double(),
+          )
           Ok(None)
         }
         TableSpread(tbl_reg, cursor_reg, src_reg) => {
           let tbl = expect_table(thread.stack[base + tbl_reg], "expected table")
-          let cursor = expect_int(thread.stack[base + cursor_reg])
+          let cursor = expect_cursor(thread.stack[base + cursor_reg])
           let src = expect_table(
             thread.stack[base + src_reg],
             "spread requires a table",
           )
           let span = src.raw_span()
-          if @int64.MAX_VALUE - cursor < span {
+          if MAX_SAFE_INT + 1L - cursor < span {
             raise err_str("table position overflow")
           }
           let finish = cursor + span
@@ -1095,19 +1111,20 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           for i = 0; i < entries.length(); i = i + 1 {
             let (k, v) = entries[i]
             match k {
-              Int(ki) =>
-                if ki >= 0L {
-                  if @int64.MAX_VALUE - cursor < ki {
-                    raise err_str("table position overflow")
+              Num(kf) =>
+                match double_to_safe_int(kf) {
+                  Some(ki) if ki >= 0L => {
+                    if MAX_SAFE_INT - cursor < ki {
+                      raise err_str("table position overflow")
+                    }
+                    tbl.raw_set(Value::Num((cursor + ki).to_double()), v)
                   }
-                  tbl.raw_set(Value::Int(cursor + ki), v)
-                } else {
-                  tbl.raw_set(k, v)
+                  _ => tbl.raw_set(k, v)
                 }
               _ => tbl.raw_set(k, v)
             }
           }
-          thread.stack[base + cursor_reg] = Value::Int(finish)
+          thread.stack[base + cursor_reg] = Value::Num(finish.to_double())
           Ok(None)
         }
         TableRest(dst, src_reg, pos_count, consumed_cidx) => {
@@ -1129,13 +1146,13 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           for i = 0; i < entries.length(); i = i + 1 {
             let (k, v) = entries[i]
             match k {
-              Int(ki) =>
-                if ki >= 0L {
-                  if ki >= pc64 {
-                    rest.raw_set(Value::Int(ki - pc64), v)
-                  }
-                } else {
-                  rest.raw_set(k, v)
+              Num(kf) =>
+                match double_to_safe_int(kf) {
+                  Some(ki) if ki >= 0L =>
+                    if ki >= pc64 {
+                      rest.raw_set(Value::Num((ki - pc64).to_double()), v)
+                    }
+                  _ => rest.raw_set(k, v)
                 }
               Str(sk) => if !consumed.contains(sk) { rest.raw_set(k, v) }
               _ => rest.raw_set(k, v)
@@ -1319,27 +1336,33 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
           }
           Ok(None)
         }
-        ForPrep(r, exit_pc) => {
-          let idx = thread.stack[base + r]
-          let stop = thread.stack[base + r + 1]
-          let step = thread.stack[base + r + 2]
-          match (num_to_double(idx), num_to_double(stop), num_to_double(step)) {
-            (Some(_), Some(_), Some(fs)) => {
-              let is_zero = match step {
-                Int(0L) => true
-                Float(f) => f == 0.0
-                _ => false
-              }
-              if is_zero {
+        JumpIfNotTable(reg, target) => {
+          match thread.stack[base + reg] {
+            Table(_) => ()
+            _ => frame.pc = target
+          }
+          Ok(None)
+        }
+        ForPrep(r, exit_pc) =>
+          match
+            (
+              thread.stack[base + r],
+              thread.stack[base + r + 1],
+              thread.stack[base + r + 2],
+            ) {
+            (Num(idx), Num(stop), Num(step)) => {
+              if step == 0.0 {
                 raise err_str("zero loop step")
               }
-              let active = if fs > 0.0 {
-                num_lt(idx, stop)
+              let active = if step > 0.0 {
+                idx < stop
+              } else if step < 0.0 {
+                stop < idx
               } else {
-                num_lt(stop, idx)
+                false
               }
               if active {
-                thread.stack[base + r + 3] = idx
+                thread.stack[base + r + 3] = Value::Num(idx)
               } else {
                 frame.pc = exit_pc
               }
@@ -1347,40 +1370,25 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
             }
             _ => raise err_str("numeric loop needs numbers")
           }
-        }
-        ForLoop(r, body_pc) => {
-          let idx = thread.stack[base + r]
-          let stop = thread.stack[base + r + 1]
-          let step = thread.stack[base + r + 2]
-          match (idx, step) {
-            (Int(i), Int(s)) => {
-              let next = i + s
-              let wrapped = (s > 0L && next < i) || (s < 0L && next > i)
-              if !wrapped &&
-                (
-                  (s > 0L && num_lt(Value::Int(next), stop)) ||
-                  (s < 0L && num_lt(stop, Value::Int(next)))
-                ) {
-                thread.stack[base + r] = Value::Int(next)
-                thread.stack[base + r + 3] = Value::Int(next)
+        ForLoop(r, body_pc) =>
+          match
+            (
+              thread.stack[base + r],
+              thread.stack[base + r + 1],
+              thread.stack[base + r + 2],
+            ) {
+            (Num(idx), Num(stop), Num(step)) => {
+              let next = idx + step
+              if (step > 0.0 && next > idx && next < stop) ||
+                (step < 0.0 && next < idx && stop < next) {
+                thread.stack[base + r] = Value::Num(next)
+                thread.stack[base + r + 3] = Value::Num(next)
                 frame.pc = body_pc
               }
               Ok(None)
             }
-            _ => {
-              let fi = num_to_double(idx).unwrap()
-              let fs = num_to_double(step).unwrap()
-              let next = fi + fs
-              if (fs > 0.0 && num_lt(Value::Float(next), stop)) ||
-                (fs < 0.0 && num_lt(stop, Value::Float(next))) {
-                thread.stack[base + r] = Value::Float(next)
-                thread.stack[base + r + 3] = Value::Float(next)
-                frame.pc = body_pc
-              }
-              Ok(None)
-            }
+            _ => Ok(None)
           }
-        }
         Call(func_reg, nargs, ret_reg) => {
           let func = thread.stack[base + func_reg]
           let args = collect_pos_args(thread, base + func_reg + 1, nargs)

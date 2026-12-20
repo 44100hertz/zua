@@ -96,7 +96,7 @@ test "all 23 keywords and non-keyword identifiers" {
 
 ///|
 test "all operators and punctuation longest match" {
-  let src = "... ..= //= <<= >>= => == != <= >= << >> // .. += -= *= /= %= ^= &= |= + - * / % ^ # & ~ | < > = ( ) { } [ ] ; : , . @"
+  let src = "... ..= //= <<= >>= => == != <= >= << >> // .. += -= *= /= %= ^= &= |= ?. ?[ + - * / % ^ # & ~ | < > = ( ) { } [ ] ; : , . @"
   assert_eq(kinds(src), [
     DotDotDot,
     DotDotEq,
@@ -120,6 +120,8 @@ test "all operators and punctuation longest match" {
     CaretEq,
     AmpEq,
     PipeEq,
+    QuestionDot,
+    QuestionLBracket,
     Plus,
     Minus,
     Star,
@@ -147,7 +149,7 @@ test "all operators and punctuation longest match" {
     Eof,
   ])
   // Adjacent without spaces
-  assert_eq(kinds("a..=b...c..d//=//e<<=f<<g>>=h>>i"), [
+  assert_eq(kinds("a..=b...c..d//=//e<<=f<<g>>=h>>i?.j?[k]"), [
     Name("a"),
     DotDotEq,
     Name("b"),
@@ -166,6 +168,11 @@ test "all operators and punctuation longest match" {
     Name("h"),
     GtGt,
     Name("i"),
+    QuestionDot,
+    Name("j"),
+    QuestionLBracket,
+    Name("k"),
+    RBracket,
     Eof,
   ])
   // Forbidden ~= and unexpected characters
@@ -174,6 +181,7 @@ test "all operators and punctuation longest match" {
   assert_lex_error("!", 1, "unexpected character")
   assert_lex_error("$", 1, "unexpected character")
   assert_lex_error("?", 1, "unexpected character")
+  assert_lex_error("?x", 1, "unexpected character")
   assert_lex_error("é", 1, "unexpected character")
 }
 
@@ -309,89 +317,100 @@ test "quoted strings and escapes" {
 
 ///|
 test "decimal numbers" {
-  assert_eq(kinds("0 42 007 1000000000 9223372036854775807"), [
-    Int(0L),
-    Int(42L),
-    Int(7L),
-    Int(1000000000L),
-    Int(9223372036854775807L),
+  assert_eq(kinds("0 42 007 1000000000 9007199254740991"), [
+    Num(0.0),
+    Num(42.0),
+    Num(7.0),
+    Num(1000000000.0),
+    Num(9007199254740991.0),
     Eof,
   ])
-  // Overflow signed Int64 falls back to Float
-  assert_eq(kinds("9223372036854775808"), [Float(9223372036854775808.0), Eof])
+  // Unified Double representation above 2^53 - 1 and for Int64 boundary
+  assert_eq(kinds("9223372036854775807 9223372036854775808"), [
+    Num(9223372036854775807.0),
+    Num(9223372036854775808.0),
+    Eof,
+  ])
   assert_eq(kinds("0.5 .5 1. 1e5 1E+5 1.5e-2 .5e1"), [
-    Float(0.5),
-    Float(0.5),
-    Float(1.0),
-    Float(100000.0),
-    Float(100000.0),
-    Float(0.015),
-    Float(5.0),
+    Num(0.5),
+    Num(0.5),
+    Num(1.0),
+    Num(100000.0),
+    Num(100000.0),
+    Num(0.015),
+    Num(5.0),
     Eof,
   ])
-  // Very large integer falls back to Float
+  // Very large integer parses as Double
   assert_eq(kinds("999999999999999999999999999999"), [
-    Float(999999999999999999999999999999.0),
+    Num(999999999999999999999999999999.0),
     Eof,
   ])
   // Very large exponent saturates to infinity; underflow/zero -> 0.0
   match kinds("1e400 1e-400 0e400") {
-    [Float(a), Float(b), Float(c), Eof] => {
+    [Num(a), Num(b), Num(c), Eof] => {
       assert_true(a.is_pos_inf())
       assert_eq(b, 0.0)
       assert_eq(c, 0.0)
     }
-    _ => fail("expected [Float(+inf), Float(0.0), Float(0.0), Eof]")
+    _ => fail("expected [Num(+inf), Num(0.0), Num(0.0), Eof]")
   }
   // Test trailing dot specifically
-  assert_eq(kinds("1."), [Float(1.0), Eof])
+  assert_eq(kinds("1."), [Num(1.0), Eof])
 }
 
 ///|
 test "hex numbers" {
-  assert_eq(kinds("0x0 0xff 0X10 0x1a2b"), [
-    Int(0L),
-    Int(255L),
-    Int(16L),
-    Int(0x1a2bL),
+  assert_eq(kinds("0x0 0xff 0X10 0x1a2b 0x80000000 0x1fffffffffffff"), [
+    Num(0.0),
+    Num(255.0),
+    Num(16.0),
+    Num((0x1a2b).to_double()),
+    Num(2147483648.0),
+    Num(9007199254740991.0),
     Eof,
   ])
-  // Wrapping mod 2^64
+  // No Int64 wrapping on large hex integers; parsed directly as IEEE 754 Double
   assert_eq(
     kinds("0xffffffffffffffff 0x10000000000000000 0x8000000000000000"),
-    [Int(-1L), Int(0L), Int(-9223372036854775808L), Eof],
+    [
+      Num(18446744073709551616.0),
+      Num(18446744073709551616.0),
+      Num(9223372036854775808.0),
+      Eof,
+    ],
   )
   // Hex floats
   assert_eq(kinds("0x0.0 0x1. 0x.8 0x1.8p2 0x1p-1 0x1p+4 0x1.fp3 0x.8p2"), [
-    Float(0.0),
-    Float(1.0),
-    Float(0.5),
-    Float(6.0),
-    Float(0.5),
-    Float(16.0),
-    Float(15.5),
-    Float(2.0),
+    Num(0.0),
+    Num(1.0),
+    Num(0.5),
+    Num(6.0),
+    Num(0.5),
+    Num(16.0),
+    Num(15.5),
+    Num(2.0),
     Eof,
   ])
   // Subnormal, underflow, overflow, and exact round-to-nearest-even
   assert_eq(kinds("0x1p-1074 0x1p-1075 0x1.0000000000001p-1075"), [
-    Float(1UL.reinterpret_as_double()),
-    Float(0.0),
-    Float(1UL.reinterpret_as_double()),
+    Num(1UL.reinterpret_as_double()),
+    Num(0.0),
+    Num(1UL.reinterpret_as_double()),
     Eof,
   ])
   // Hex integer stops before '+' even when followed by 'e+'
-  assert_eq(kinds("0x1e+2"), [Int(30L), Plus, Int(2L), Eof])
+  assert_eq(kinds("0x1e+2"), [Num(30.0), Plus, Num(2.0), Eof])
   // 0x1.00000000000008p0 is exact halfway between 1.0 and next double (even -> 1.0)
   // 0x1.00000000000018p0 is exact halfway above odd (even -> 1 + 2^-51)
   assert_eq(kinds("0x1.00000000000008p0 0x1.00000000000018p0"), [
-    Float(1.0),
-    Float(0x3FF0_0000_0000_0002UL.reinterpret_as_double()),
+    Num(1.0),
+    Num(0x3FF0_0000_0000_0002UL.reinterpret_as_double()),
     Eof,
   ])
   match kinds("0x1p1024") {
-    [Float(d), Eof] => assert_true(d.is_pos_inf())
-    _ => fail("expected [Float(+inf), Eof]")
+    [Num(d), Eof] => assert_true(d.is_pos_inf())
+    _ => fail("expected [Num(+inf), Eof]")
   }
 }
 
@@ -428,7 +447,7 @@ test "realistic zua snippet" {
     If,
     Name("n"),
     LtEq,
-    Int(1L),
+    Num(1.0),
     Then,
     FatArrow,
     Name("n"),
@@ -438,14 +457,14 @@ test "realistic zua snippet" {
     LParen,
     Name("n"),
     Minus,
-    Int(1L),
+    Num(1.0),
     RParen,
     Plus,
     Name("fib"),
     LParen,
     Name("n"),
     Minus,
-    Int(2L),
+    Num(2.0),
     RParen,
     End,
     At,

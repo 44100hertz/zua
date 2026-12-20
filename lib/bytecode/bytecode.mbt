@@ -4,8 +4,7 @@
 pub(all) enum ConstVal {
   Nil
   Bool(Bool)
-  Int(Int64)
-  Float(Double)
+  Num(Double)
   Str(Bytes)
   /// List of consumed string keys for `TableRest` destructuring.
   KeyList(Array[Bytes])
@@ -91,6 +90,7 @@ pub(all) enum Op {
   JumpIfTrue(Int32, Int32) // reg, target_pc
   JumpIfNotNil(Int32, Int32) // reg, target_pc
   JumpIfNil(Int32, Int32) // reg, target_pc
+  JumpIfNotTable(Int32, Int32) // reg, target_pc
 
   // Half-open numeric for loop `[start, stop)`
   // Slots: base=idx, base+1=stop, base+2=step, base+3=loop_var

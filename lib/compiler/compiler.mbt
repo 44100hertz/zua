@@ -201,6 +201,7 @@ fn FnState::patch_jump(self : FnState, pc : Int32, target : Int32) -> Unit {
     JumpIfTrue(r, _) => JumpIfTrue(r, target)
     JumpIfNotNil(r, _) => JumpIfNotNil(r, target)
     JumpIfNil(r, _) => JumpIfNil(r, target)
+    JumpIfNotTable(r, _) => JumpIfNotTable(r, target)
     ForPrep(b, _) => ForPrep(b, target)
     op => op
   }
@@ -305,14 +306,12 @@ fn FnState::check_not_builtin(
 }
 
 ///|
-/// Constant pool helpers with exact equality (Float compared by bits, Int != Float).
+/// Constant pool helpers with exact equality (Num compared by IEEE 754 bits).
 fn const_eq(a : @bytecode.ConstVal, b : @bytecode.ConstVal) -> Bool {
   match (a, b) {
     (Nil, Nil) => true
     (Bool(x), Bool(y)) => x == y
-    (Int(x), Int(y)) => x == y
-    (Float(x), Float(y)) =>
-      x.reinterpret_as_uint64() == y.reinterpret_as_uint64()
+    (Num(x), Num(y)) => x.reinterpret_as_uint64() == y.reinterpret_as_uint64()
     (Str(x), Str(y)) => x == y
     (KeyList(xs), KeyList(ys)) => {
       if xs.length() != ys.length() {
@@ -342,13 +341,8 @@ fn FnState::add_const(self : FnState, val : @bytecode.ConstVal) -> Int32 {
 }
 
 ///|
-fn FnState::const_int(self : FnState, v : Int64) -> Int32 {
-  self.add_const(Int(v))
-}
-
-///|
-fn FnState::const_float(self : FnState, v : Double) -> Int32 {
-  self.add_const(Float(v))
+fn FnState::const_num(self : FnState, v : Double) -> Int32 {
+  self.add_const(Num(v))
 }
 
 ///|
@@ -570,7 +564,7 @@ fn FnState::build_table(
 ) -> Unit raise @bytecode.CompileError {
   let _ = self.emit(NewTable(dst))
   let cursor = self.alloc_reg()
-  let zero_idx = self.const_int(0L)
+  let zero_idx = self.const_num(0.0)
   let _ = self.emit(LoadConst(cursor, zero_idx))
   let n = fields.length()
   for i = 0; i < n; i = i + 1 {
@@ -684,10 +678,11 @@ fn FnState::compile_fn(
 }
 
 ///|
-/// Compile a call expression in the given `Sink`.
-fn FnState::compile_call(
+/// Emit a call to the callable already stored in top register `func_reg`.
+/// Caller must ensure `func_reg == self.next_reg - 1`, and frees `func_reg` afterward.
+fn FnState::emit_call_on_reg(
   self : FnState,
-  callee : @ast.Expr,
+  func_reg : Int32,
   fields : Array[@ast.Field],
   line : Int32,
   sink : Sink,
@@ -704,8 +699,6 @@ fn FnState::compile_call(
       Positional(_, _) => ()
     }
   }
-  let func_reg = self.alloc_reg()
-  self.compile_expr_into(callee, func_reg)
   let do_tail = is_tail && !self.has_active_close()
   if has_named {
     let args_reg = self.alloc_reg()
@@ -727,7 +720,7 @@ fn FnState::compile_call(
         }
       }
     }
-    self.free_to(func_reg)
+    self.free_to(func_reg + 1)
     return
   }
   // Pure positional call: arguments occupy contiguous slots func_reg+1..
@@ -759,7 +752,113 @@ fn FnState::compile_call(
       }
     }
   }
+  self.free_to(func_reg + 1)
+}
+
+///|
+/// Compile a call expression in the given `Sink`.
+fn FnState::compile_call(
+  self : FnState,
+  callee : @ast.Expr,
+  fields : Array[@ast.Field],
+  line : Int32,
+  sink : Sink,
+  is_tail : Bool,
+) -> Unit raise @bytecode.CompileError {
+  self.line = line
+  let func_reg = self.alloc_reg()
+  self.compile_expr_into(callee, func_reg)
+  self.emit_call_on_reg(func_reg, fields, line, sink, is_tail)
   self.free_to(func_reg)
+}
+
+///|
+/// Compile a short-circuiting optional indexing chain in the given `Sink`.
+fn FnState::compile_opt_chain(
+  self : FnState,
+  base : @ast.Expr,
+  steps : Array[@ast.ChainStep],
+  line : Int32,
+  sink : Sink,
+  is_tail : Bool,
+) -> Unit raise @bytecode.CompileError {
+  self.line = line
+  let cur_reg = self.alloc_reg()
+  self.compile_expr_into(base, cur_reg)
+  let short_jumps : Array[Int32] = []
+  let n = steps.length()
+  for i = 0; i < n; i = i + 1 {
+    let is_last = i == n - 1
+    match steps[i] {
+      OptIndex(key_expr, step_line) => {
+        self.line = step_line
+        short_jumps.push(self.emit_jump(fn(pc) { JumpIfNotTable(cur_reg, pc) }))
+        let key_reg = self.alloc_reg()
+        self.compile_expr_into(key_expr, key_reg)
+        self.line = step_line
+        let _ = self.emit(GetTable(cur_reg, cur_reg, key_reg))
+        self.free_to(cur_reg + 1)
+      }
+      Index(key_expr, step_line) => {
+        let key_reg = self.alloc_reg()
+        self.compile_expr_into(key_expr, key_reg)
+        self.line = step_line
+        let _ = self.emit(GetTable(cur_reg, cur_reg, key_reg))
+        self.free_to(cur_reg + 1)
+      }
+      Call(fields, step_line) =>
+        if is_last && sink == Return {
+          self.emit_call_on_reg(cur_reg, fields, step_line, Return, is_tail)
+        } else if is_last && sink == Discard {
+          self.emit_call_on_reg(cur_reg, fields, step_line, Discard, false)
+        } else {
+          self.emit_call_on_reg(
+            cur_reg,
+            fields,
+            step_line,
+            Single(cur_reg),
+            false,
+          )
+        }
+    }
+  }
+  let last_was_return_call = sink == Return &&
+    n > 0 &&
+    (match steps[n - 1] {
+      Call(_, _) => true
+      _ => false
+    })
+  match sink {
+    Return => {
+      if !last_was_return_call {
+        let _ = self.emit(Return(cur_reg))
+      }
+      let nil_pc = self.cur_pc()
+      for j in short_jumps {
+        self.patch_jump(j, nil_pc)
+      }
+      let _ = self.emit(ReturnNil)
+    }
+    Single(dst) => {
+      if dst != cur_reg {
+        let _ = self.emit(Move(dst, cur_reg))
+      }
+      let done_jmp = self.emit_jump(fn(pc) { Jump(pc) })
+      let nil_pc = self.cur_pc()
+      for j in short_jumps {
+        self.patch_jump(j, nil_pc)
+      }
+      let _ = self.emit(LoadNil(dst, 1))
+      self.patch_jump(done_jmp, self.cur_pc())
+    }
+    Discard => {
+      let end_pc = self.cur_pc()
+      for j in short_jumps {
+        self.patch_jump(j, end_pc)
+      }
+    }
+  }
+  self.free_to(cur_reg)
 }
 
 ///|
@@ -777,11 +876,8 @@ fn FnState::compile_expr_into(
     Bool(b, _) => {
       let _ = self.emit(LoadBool(dst, b))
     }
-    Int(v, _) => {
-      let _ = self.emit(LoadConst(dst, self.const_int(v)))
-    }
-    Float(v, _) => {
-      let _ = self.emit(LoadConst(dst, self.const_float(v)))
+    Num(v, _) => {
+      let _ = self.emit(LoadConst(dst, self.const_num(v)))
     }
     Str(b, _) => {
       let _ = self.emit(LoadConst(dst, self.const_bytes(b)))
@@ -809,6 +905,8 @@ fn FnState::compile_expr_into(
       let _ = self.emit(GetTable(dst, base_reg, key_reg))
       self.free_to(base_reg)
     }
+    OptChain(base, steps, line) =>
+      self.compile_opt_chain(base, steps, line, Single(dst), false)
     Call(callee, fields, line) =>
       self.compile_call(callee, fields, line, Single(dst), false)
     Unary(op, inner, line) => {
@@ -858,9 +956,11 @@ fn FnState::compile_expr_discard(
   match expr {
     Call(callee, fields, line) =>
       self.compile_call(callee, fields, line, Discard, false)
+    OptChain(base, steps, line) =>
+      self.compile_opt_chain(base, steps, line, Discard, false)
     Control(ctrl) => self.compile_control(ctrl, Discard)
     Paren(inner, _) => self.compile_expr_discard(inner)
-    Nil(_) | Bool(_, _) | Int(_, _) | Float(_, _) | Str(_, _) | Fn(_) => ()
+    Nil(_) | Bool(_, _) | Num(_, _) | Str(_, _) | Fn(_) => ()
     _ => {
       let tmp = self.alloc_reg()
       self.compile_expr_into(expr, tmp)
@@ -886,6 +986,8 @@ fn FnState::emit_send(
         Some(Control(ctrl)) => self.compile_control(ctrl, Return)
         Some(Call(callee, fields, line)) =>
           self.compile_call(callee, fields, line, Return, true)
+        Some(OptChain(base, steps, line)) =>
+          self.compile_opt_chain(base, steps, line, Return, true)
         Some(e) => {
           let r = self.alloc_reg()
           self.compile_expr_into(e, r)
@@ -982,7 +1084,7 @@ fn FnState::destructure_decl(
       for f in pat.fields {
         self.line = f.line
         let k_idx = match f.key {
-          Pos(idx) => self.const_int(idx.to_int64())
+          Pos(idx) => self.const_num(idx.to_double())
           Named(name) => {
             let b = @utf8.encode(name)
             consumed.push(b)
@@ -1120,8 +1222,10 @@ fn static_lit_key(key : @ast.Expr) -> String? {
   match key {
     Nil(_) => Some("nil")
     Bool(b, _) => Some("bool:" + b.to_string())
-    Int(v, _) => Some("int:" + v.to_string())
-    Float(v, _) => Some("flt:" + v.reinterpret_as_uint64().to_string())
+    Num(v, _) => {
+      let norm = if v == 0.0 { 0.0 } else { v }
+      Some("num:" + norm.reinterpret_as_uint64().to_string())
+    }
     Str(b, _) => Some("str:" + b.to_string())
     _ => None
   }
@@ -1214,7 +1318,7 @@ fn FnState::extract_assign(
       for f in fields {
         self.line = f.line
         let k_idx = match f.key {
-          Pos(idx) => self.const_int(idx.to_int64())
+          Pos(idx) => self.const_num(idx.to_double())
           Named(name) => {
             let b = @utf8.encode(name)
             consumed.push(b)
@@ -1560,7 +1664,7 @@ fn FnState::compile_control(
       match step_opt {
         Some(step) => self.compile_expr_into(step, b + 2)
         None => {
-          let _ = self.emit(LoadConst(b + 2, self.const_int(1L)))
+          let _ = self.emit(LoadConst(b + 2, self.const_num(1.0)))
         }
       }
       let prep_jmp = self.emit_jump(fn(pc) { ForPrep(b, pc) })
@@ -1698,6 +1802,8 @@ fn FnState::compile_block(
         self.compile_update(target, op, rhs, line)
       Call(callee, fields, line) =>
         self.compile_call(callee, fields, line, Discard, false)
+      OptCall(base, steps, line) =>
+        self.compile_opt_chain(base, steps, line, Discard, false)
       Control(ctrl) => self.compile_control(ctrl, Discard)
       Return(value_opt, line) => {
         self.line = line

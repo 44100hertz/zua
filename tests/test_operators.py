@@ -102,6 +102,57 @@ class Operators(ZuaCase):
                   pcall(fn() return (1).foo end)[0], #"abc")
         ''', 'false\tfalse\tfalse\tfalse\tfalse\tfalse\t3')
 
+    def test_unified_double_and_32bit_bitwise(self):
+        self.expect('''
+            const {:print} = require("std.io")
+            const math = require("std.math")
+            print(tostring(1), tostring(1.0), tostring(-0.0), tostring(10/4),
+                  tostring(1/0), tostring(-1/0), tostring(0/0))
+            print(-7 // 3, -7 % 3, 1 // 0, 0 // 0, 1 % 0)
+            print((-8) >> 1, (-1) >> 8, 3 << 32, 3.7 & 1, 0x80000000 | 0, ~0, ~(-1))
+            print((1/0) | 5, (0/0) & 7, ~(-0.0), 0x80000000, 0x1fffffffffffff)
+            print(0xffffffffffffffff == 0x10000000000000000,
+                  math.mininteger, math.maxinteger, math.type, math.tointeger)
+        ''', '1\t1\t0\t2.5\tinf\t-inf\tnan\n'
+             '-3\t2\tinf\tnan\tnan\n'
+             '-4\t-1\t3\t1\t-2147483648\t-1\t0\n'
+             '5\t0\t-1\t2147483648\t9007199254740991\n'
+             'true\t-9007199254740991\t9007199254740991\tnil\tnil')
+
+    def test_conditional_indexing(self):
+        self.expect('''
+            const {:print} = require("std.io")
+            const {:create} = require("std.coroutine")
+            local hits = 0
+            const side = fn() hits += 1 => "k" end
+            const f = fn() end
+            const co = create(fn() end)
+            const t = setmetatable({a: {b: 7}}, {__index: fn(o, k) => "mm:" .. k end})
+            const obj = {
+                rec: fn(self, n, acc = 0)
+                    => if n == 0 then => acc else => self?.rec(self, n - 1, acc + n) end
+                end,
+                bump: fn() hits += 10 end,
+            }
+            print((nil)?.b, (false)?.b, (true)?.b, (42)?.b, ("hi")?.b, f?.b, co?.b,
+                  (nil)?[side()], (42)?.f(side())?.g.h, hits)
+            print(t?.a?.b, t?.missing, t?[side()], ({})?.b?.c, hits)
+            const n = nil
+            n?.bump(side())
+            obj?.bump()
+            local closed = false
+            const close_fn = fn()
+                const close _ = setmetatable({}, {__close: fn(o, e) closed = true end})
+                return obj?.rec(obj, 5)
+            end
+            print(hits, obj?.rec(obj, 10000), close_fn(), closed)
+        ''', 'nil\tnil\tnil\tnil\tnil\tnil\tnil\tnil\tnil\t0\n'
+             '7\tmm:missing\tmm:k\tnil\t1\n'
+             '11\t50005000\t15\ttrue')
+        for bad in ('return ({})?.b.c', 'return ((nil)?.b).c'):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.run_zua(bad).returncode, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

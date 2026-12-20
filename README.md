@@ -1,6 +1,6 @@
 # Zua
 
-Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow.
+Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, conditional indexing (`?.`, `?[...]`), unified IEEE 754 numbers, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow.
 
 ## Example
 

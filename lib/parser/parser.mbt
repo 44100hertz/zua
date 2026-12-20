@@ -14,8 +14,7 @@ fn[T] fail(line : Int32, msg : String) -> T raise @ast.ParseError {
 fn kind_name(kind : @token.TokenKind) -> String {
   match kind {
     Name(_) => "name"
-    Int(_) => "number"
-    Float(_) => "number"
+    Num(_) => "number"
     Str(_) => "string"
     And => "and"
     Break => "break"
@@ -62,6 +61,8 @@ fn kind_name(kind : @token.TokenKind) -> String {
     CaretEq => "^="
     AmpEq => "&="
     PipeEq => "|="
+    QuestionDot => "?."
+    QuestionLBracket => "?["
     Plus => "+"
     Minus => "-"
     Star => "*"
@@ -289,23 +290,62 @@ fn Parser::parse_suffixed_expr(
   } else {
     @ast.Expr::Name(self.parse_name())
   }
+  let mut opt_steps : Array[@ast.ChainStep]? = None
+  let mut opt_line : Int32 = expr.line()
   while true {
     let line = self.line()
     if self.take(Dot) {
       let field = self.parse_name()
-      expr = @ast.Expr::Index(expr, utf8_str_expr(field.name, field.line), line)
+      let key = utf8_str_expr(field.name, field.line)
+      match opt_steps {
+        Some(steps) => steps.push(@ast.ChainStep::Index(key, line))
+        None => expr = @ast.Expr::Index(expr, key, line)
+      }
     } else if self.take(LBracket) {
       let key = self.parse_expr()
       self.need(RBracket)
-      expr = @ast.Expr::Index(expr, key, line)
+      match opt_steps {
+        Some(steps) => steps.push(@ast.ChainStep::Index(key, line))
+        None => expr = @ast.Expr::Index(expr, key, line)
+      }
+    } else if self.take(QuestionDot) {
+      let field = self.parse_name()
+      let step = @ast.ChainStep::OptIndex(
+        utf8_str_expr(field.name, field.line),
+        line,
+      )
+      match opt_steps {
+        Some(steps) => steps.push(step)
+        None => {
+          opt_line = line
+          opt_steps = Some([step])
+        }
+      }
+    } else if self.take(QuestionLBracket) {
+      let key = self.parse_expr()
+      self.need(RBracket)
+      let step = @ast.ChainStep::OptIndex(key, line)
+      match opt_steps {
+        Some(steps) => steps.push(step)
+        None => {
+          opt_line = line
+          opt_steps = Some([step])
+        }
+      }
     } else if self.take(LParen) {
       let args = self.parse_fields(RParen)
-      expr = @ast.Expr::Call(expr, args, line)
+      match opt_steps {
+        Some(steps) => steps.push(@ast.ChainStep::Call(args, line))
+        None => expr = @ast.Expr::Call(expr, args, line)
+      }
     } else {
       break
     }
   }
-  expr
+  match opt_steps {
+    Some(steps) => @ast.Expr::OptChain(expr, steps, opt_line)
+    None => expr
+  }
 }
 
 ///|
@@ -484,13 +524,9 @@ fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
       ignore(self.advance())
       @ast.Expr::Bool(false, tok.line)
     }
-    Int(v) => {
+    Num(v) => {
       ignore(self.advance())
-      @ast.Expr::Int(v, tok.line)
-    }
-    Float(v) => {
-      ignore(self.advance())
-      @ast.Expr::Float(v, tok.line)
+      @ast.Expr::Num(v, tok.line)
     }
     Str(v) => {
       ignore(self.advance())
@@ -655,6 +691,11 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
       match first_expr {
         Call(base, fields, call_line) =>
           @ast.Stmt::Call(base, fields, call_line)
+        OptChain(base, steps, chain_line) if steps.length() > 0 &&
+          (match steps[steps.length() - 1] {
+            Call(_, _) => true
+            _ => false
+          }) => @ast.Stmt::OptCall(base, steps, chain_line)
         _ => {
           let target = expr_to_target(first_expr)
           match update_op(self.peek()) {

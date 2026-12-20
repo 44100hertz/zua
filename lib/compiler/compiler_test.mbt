@@ -75,18 +75,18 @@ test "builtins emit LoadBuiltin and cannot be rebound or assigned" {
     )
     // Rebinding rejected
     compile_expect_err(
-      block([Decl(Const, Name(ident(names[i])), Int(1L, 1), 1)]),
+      block([Decl(Const, Name(ident(names[i])), Num(1.0, 1), 1)]),
       "cannot rebind",
     )
     // Assigning rejected
     compile_expect_err(
-      block([Assign(Name(ident(names[i])), Int(1L, 1), 1)]),
+      block([Assign(Name(ident(names[i])), Num(1.0, 1), 1)]),
       "cannot assign to",
     )
   }
   // Builtin name as table key is allowed
   let tbl_chunk = block([
-    Return(Some(Table([Named("type", Int(1L, 1), 1)], 1)), 1),
+    Return(Some(Table([Named("type", Num(1.0, 1), 1)], 1)), 1),
   ])
   let proto = @compiler.compile(tbl_chunk, "tbl.zua")
   check_proto_invariants(proto)
@@ -102,8 +102,8 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
   // Assign to const
   compile_expect_err(
     block([
-      Decl(Const, Name(ident("x")), Int(1L, 1), 1),
-      Assign(Name(ident("x")), Int(2L, 2), 2),
+      Decl(Const, Name(ident("x")), Num(1.0, 1), 1),
+      Assign(Name(ident("x")), Num(2.0, 2), 2),
     ]),
     "cannot assign to",
   )
@@ -121,7 +121,7 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
           pos_count: 2,
           line: 1,
         }),
-        Table([Positional(Int(1L, 1), 1), Positional(Int(2L, 1), 1)], 1),
+        Table([Positional(Num(1.0, 1), 1), Positional(Num(2.0, 1), 1)], 1),
         1,
       ),
     ]),
@@ -187,7 +187,7 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
           pos_count: 2,
           line: 1,
         }),
-        Table([Positional(Int(1L, 1), 1), Positional(Int(2L, 1), 1)], 1),
+        Table([Positional(Num(1.0, 1), 1), Positional(Num(2.0, 1), 1)], 1),
         1,
       ),
       Assign(
@@ -200,7 +200,7 @@ test "scoping errors: unknown, const assign, duplicates, wildcards" {
           pos_count: 2,
           line: 2,
         }),
-        Table([Positional(Int(3L, 2), 2), Positional(Int(4L, 2), 2)], 2),
+        Table([Positional(Num(3.0, 2), 2), Positional(Num(4.0, 2), 2)], 2),
         2,
       ),
       Decl(ConstClose, Name(ident("_")), Nil(3), 3),
@@ -219,7 +219,7 @@ test "function params, UTF-8 names, defaults, and rest slot" {
     ],
     rest: Some(ident("rest")),
     body: block([
-      Assign(Name(ident("x")), Int(9L, 2), 2),
+      Assign(Name(ident("x")), Num(9.0, 2), 2),
       Return(
         Some(
           Table(
@@ -260,7 +260,7 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
     params: [],
     rest: None,
     body: block([
-      Assign(Name(ident("x")), Int(2L, 3), 3),
+      Assign(Name(ident("x")), Num(2.0, 3), 3),
       Return(Some(Name(ident("x"))), 3),
     ]),
     line: 3,
@@ -276,7 +276,7 @@ test "upvalues: nested capture, const rec, CloseTo on scope exit" {
       Do(
         None,
         block([
-          Decl(Local, Name(ident("x")), Int(1L, 1), 1),
+          Decl(Local, Name(ident("x")), Num(1.0, 1), 1),
           Decl(Const, Name(ident("m")), middle, 2),
         ]),
         1,
@@ -381,7 +381,7 @@ test "tail calls: allowed in if branches, suppressed by const close" {
   // Named tail call
   let tc_named = block([
     Decl(Const, Name(ident("f")), Nil(1), 1),
-    Return(Some(Call(Name(ident("f")), [Named("a", Int(1L, 1), 1)], 1)), 1),
+    Return(Some(Call(Name(ident("f")), [Named("a", Num(1.0, 1), 1)], 1)), 1),
   ])
   let p_named = @compiler.compile(tc_named, "tc_named.zua")
   check_proto_invariants(p_named)
@@ -461,7 +461,7 @@ test "const close with single-valued do block closes before return" {
           None,
           block([
             Decl(ConstClose, Name(ident("h")), Nil(2), 2),
-            Yield(Int(42L, 3), 3),
+            Yield(Num(42.0, 3), 3),
           ]),
           1,
         ),
@@ -658,8 +658,8 @@ test "numeric for and generic for loops" {
       ForNum(
         None,
         ident("i"),
-        Int(0L, 1),
-        Int(5L, 1),
+        Num(0.0, 1),
+        Num(5.0, 1),
         None,
         block([
           Decl(Const, Name(ident("f")), fn_cap, 2),
@@ -864,8 +864,8 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
       Some(
         Table(
           [
-            Named("k", Int(1L, 2), 2),
-            Computed(Int(2L, 2), Int(3L, 2), 2),
+            Named("k", Num(1.0, 2), 2),
+            Computed(Num(2.0, 2), Num(3.0, 2), 2),
             Spread(Table([], 2), 2),
             Positional(Call(Name(ident("f")), [], 2), 2),
           ],
@@ -905,7 +905,7 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   // Duplicate destinations inside pattern: {:x, y: x} | {a.k, a.k}
   compile_expect_err(
     block([
-      Decl(Local, Name(ident("x")), Int(1L, 1), 1),
+      Decl(Local, Name(ident("x")), Num(1.0, 1), 1),
       Assign(
         Pattern({
           fields: [
@@ -970,7 +970,7 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
           fields: [
             {
               key: Pos(0),
-              target: Index(Name(ident("a")), Int(0L, 2), 2),
+              target: Index(Name(ident("a")), Num(0.0, 2), 2),
               default: None,
               line: 2,
             },
@@ -985,7 +985,7 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
           pos_count: 2,
           line: 2,
         }),
-        Table([Positional(Int(1L, 2), 2), Positional(Int(2L, 2), 2)], 2),
+        Table([Positional(Num(1.0, 2), 2), Positional(Num(2.0, 2), 2)], 2),
         2,
       ),
     ]),
@@ -993,11 +993,42 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   )
   check_proto_invariants(ok_idx)
 
+  // {a[0.0], a[-0.0]} rejected (same normalized static key)
+  compile_expect_err(
+    block([
+      Decl(Local, Name(ident("a")), Table([], 1), 1),
+      Assign(
+        Pattern({
+          fields: [
+            {
+              key: Pos(0),
+              target: Index(Name(ident("a")), Num(0.0, 2), 2),
+              default: None,
+              line: 2,
+            },
+            {
+              key: Pos(1),
+              target: Index(Name(ident("a")), Num(-0.0, 2), 2),
+              default: None,
+              line: 2,
+            },
+          ],
+          rest: None,
+          pos_count: 2,
+          line: 2,
+        }),
+        Table([], 2),
+        2,
+      ),
+    ]),
+    "duplicate destination",
+  )
+
   // R->L write order in destructuring assign: {a, b} = {1, 2} writes b (reg 1) before a (reg 0)
   let rev_assign = @compiler.compile(
     block([
-      Decl(Local, Name(ident("a")), Int(0L, 1), 1),
-      Decl(Local, Name(ident("b")), Int(0L, 1), 1),
+      Decl(Local, Name(ident("a")), Num(0.0, 1), 1),
+      Decl(Local, Name(ident("b")), Num(0.0, 1), 1),
       Assign(
         Pattern({
           fields: [
@@ -1008,7 +1039,7 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
           pos_count: 2,
           line: 2,
         }),
-        Table([Positional(Int(1L, 2), 2), Positional(Int(2L, 2), 2)], 2),
+        Table([Positional(Num(1.0, 2), 2), Positional(Num(2.0, 2), 2)], 2),
         2,
       ),
     ]),
@@ -1081,8 +1112,8 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
   let upd = @compiler.compile(
     block([
       Decl(Local, Name(ident("a")), Table([], 1), 1),
-      Decl(Local, Name(ident("k")), Int(0L, 1), 1),
-      Update(Index(Name(ident("a")), Name(ident("k")), 2), Add, Int(1L, 2), 2),
+      Decl(Local, Name(ident("k")), Num(0.0, 1), 1),
+      Update(Index(Name(ident("a")), Name(ident("k")), 2), Add, Num(1.0, 2), 2),
     ]),
     "upd.zua",
   )
@@ -1148,6 +1179,196 @@ test "tables, assignments, duplicate destinations, TableRest, update, short-circ
     has_op(sc.code, fn(op) {
       match op {
         JumpIfTrue(_, _) => true
+        _ => false
+      }
+    }),
+  )
+}
+
+///|
+test "conditional indexing emits JumpIfNotTable, OptCall, and tail calls" {
+  // return a?.b.c emits 1 JumpIfNotTable and 2 GetTable
+  let p1 = @compiler.compile(
+    block([
+      Decl(Const, Name(ident("a")), Nil(1), 1),
+      Return(
+        Some(
+          OptChain(
+            Name(ident("a")),
+            [OptIndex(Str(b"b", 2), 2), Index(Str(b"c", 2), 2)],
+            2,
+          ),
+        ),
+        2,
+      ),
+    ]),
+    "opt_idx.zua",
+  )
+  check_proto_invariants(p1)
+  assert_eq(
+    count_op(p1.code, fn(op) {
+      match op {
+        JumpIfNotTable(_, _) => true
+        _ => false
+      }
+    }),
+    1,
+  )
+  assert_eq(
+    count_op(p1.code, fn(op) {
+      match op {
+        GetTable(_, _, _) => true
+        _ => false
+      }
+    }),
+    2,
+  )
+
+  // a?.f(x) as OptCall statement emits JumpIfNotTable + Call (no TailCall)
+  let p2 = @compiler.compile(
+    block([
+      Decl(Const, Name(ident("a")), Nil(1), 1),
+      Decl(Const, Name(ident("x")), Num(1.0, 1), 1),
+      OptCall(
+        Name(ident("a")),
+        [OptIndex(Str(b"f", 2), 2), Call([Positional(Name(ident("x")), 2)], 2)],
+        2,
+      ),
+    ]),
+    "opt_stmt.zua",
+  )
+  check_proto_invariants(p2)
+  assert_eq(
+    count_op(p2.code, fn(op) {
+      match op {
+        JumpIfNotTable(_, _) => true
+        _ => false
+      }
+    }),
+    1,
+  )
+  assert_true(
+    has_op(p2.code, fn(op) {
+      match op {
+        Call(_, 1, _) => true
+        _ => false
+      }
+    }),
+  )
+  assert_true(
+    !has_op(p2.code, fn(op) {
+      match op {
+        TailCall(_, _) => true
+        _ => false
+      }
+    }),
+  )
+
+  // return a?.f(x) emits JumpIfNotTable + TailCall + ReturnNil
+  let p3 = @compiler.compile(
+    block([
+      Decl(Const, Name(ident("a")), Nil(1), 1),
+      Decl(Const, Name(ident("x")), Num(1.0, 1), 1),
+      Return(
+        Some(
+          OptChain(
+            Name(ident("a")),
+            [
+              OptIndex(Str(b"f", 2), 2),
+              Call([Positional(Name(ident("x")), 2)], 2),
+            ],
+            2,
+          ),
+        ),
+        2,
+      ),
+    ]),
+    "opt_tail.zua",
+  )
+  check_proto_invariants(p3)
+  assert_true(
+    has_op(p3.code, fn(op) {
+      match op {
+        JumpIfNotTable(_, _) => true
+        _ => false
+      }
+    }),
+  )
+  assert_true(
+    has_op(p3.code, fn(op) {
+      match op {
+        TailCall(_, 1) => true
+        _ => false
+      }
+    }),
+  )
+
+  // return a?.f(k: 1) emits TailCallNamed
+  let p4 = @compiler.compile(
+    block([
+      Decl(Const, Name(ident("a")), Nil(1), 1),
+      Return(
+        Some(
+          OptChain(
+            Name(ident("a")),
+            [OptIndex(Str(b"f", 2), 2), Call([Named("k", Num(1.0, 2), 2)], 2)],
+            2,
+          ),
+        ),
+        2,
+      ),
+    ]),
+    "opt_tail_named.zua",
+  )
+  check_proto_invariants(p4)
+  assert_true(
+    has_op(p4.code, fn(op) {
+      match op {
+        TailCallNamed(_, _) => true
+        _ => false
+      }
+    }),
+  )
+
+  // const close suppresses TailCall for return a?.f()
+  let p5 = @compiler.compile(
+    block([
+      Decl(Const, Name(ident("a")), Nil(1), 1),
+      Decl(ConstClose, Name(ident("h")), Nil(2), 2),
+      Return(
+        Some(
+          OptChain(
+            Name(ident("a")),
+            [OptIndex(Str(b"f", 3), 3), Call([], 3)],
+            3,
+          ),
+        ),
+        3,
+      ),
+    ]),
+    "opt_close.zua",
+  )
+  check_proto_invariants(p5)
+  assert_true(
+    !has_op(p5.code, fn(op) {
+      match op {
+        TailCall(_, _) => true
+        _ => false
+      }
+    }),
+  )
+  assert_true(
+    has_op(p5.code, fn(op) {
+      match op {
+        Call(_, 0, _) => true
+        _ => false
+      }
+    }),
+  )
+  assert_true(
+    has_op(p5.code, fn(op) {
+      match op {
+        Return(_) => true
         _ => false
       }
     }),
