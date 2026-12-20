@@ -1,4 +1,3 @@
-"""Black-box operator cases. No Lua installation or interpreter internals needed."""
 import unittest
 
 from harness import ZuaCase

@@ -1,4 +1,3 @@
-"""Black-box module loading cases. No Lua installation or interpreter internals needed."""
 from pathlib import Path
 import tempfile
 import textwrap

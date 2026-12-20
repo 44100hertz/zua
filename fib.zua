@@ -1,0 +1,5 @@
+const {:print} = require("std.io")
+
+const rec x = {:x}
+
+print(x)

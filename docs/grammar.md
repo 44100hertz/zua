@@ -1,0 +1,122 @@
+# Zua grammar
+
+Syntax specification in EBNF: `{ x }` repeats zero or more times, `[ x ]` is optional, `|` separates alternatives, and quoted strings are literal tokens. Semantics are covered in [language.md](language.md).
+
+## Lexical structure
+
+Whitespace (including newlines) separates tokens and is otherwise ignored. Comments (`--` to end of line and `--[[ ... ]]` long comments), identifiers, numerals, and string literals (quoted, escaped, and long-bracket forms) follow Lua 5.5.
+
+**Reserved words:** `and break const continue do else elseif end false fn for if in local nil not or repeat return then true until while`.
+
+`rec` and `close` are contextual modifiers after `const`. Built-ins (`require`, `error`, `pcall`, `type`, `tostring`, `setmetatable`) are lexical bindings, not keywords. `_` is lexed as a `Name` and handled as a wildcard during compilation.
+
+**Operators and punctuation** (longest match first):
+
+```
+...  ..=  //=  <<=  >>=
+=>  ==  !=  <=  >=  <<  >>  //  ..  +=  -=  *=  /=  %=  ^=  &=  |=
++  -  *  /  %  ^  #  &  ~  |  <  >  =  (  )  {  }  [  ]  ;  :  ,  .  @
+```
+
+`~=` is lexed as a single token and rejected with a message pointing to `!=`.
+
+## EBNF
+
+```ebnf
+chunk       = body EOF ;
+body        = { stat [ ";" ] } [ laststat [ ";" ] ] ;
+
+laststat    = "return" [ exprlist ]
+            | "break" [ labelref ] [ exprlist ]
+            | "continue" [ labelref ]
+            | "=>" exprlist ;
+
+stat        = decl
+            | assign
+            | update
+            | callstat
+            | ifexp
+            | [ labeldef ] block ;
+
+labeldef    = "@" Name ":" ;
+labelref    = "@" Name ;                  (* not followed by ":" *)
+
+block       = "do" body "end"
+            | "while" expr "do" body "end"
+            | "for" Name "=" expr "," expr [ "," expr ] "do" body "end"
+            | "for" targetlist "in" expr "do" body "end"
+            | "repeat" body "until" expr ;
+
+ifexp       = "if" expr "then" body
+              { "elseif" expr "then" body }
+              [ "else" body ] "end" ;
+
+(* Declarations *)
+decl        = "local" targetlist "=" exprlist
+            | "const" "rec" Name "=" fnlit
+            | "const" "close" Name "=" expr
+            | "const" targetlist "=" exprlist ;
+
+targetlist  = target { "," target } ;
+target      = Name | pattern ;
+
+pattern     = "{" [ pfield { "," pfield } [ "," ] ] "}" ;
+pfield      = target [ "=" expr ]                     (* positional *)
+            | Name ":" target [ "=" expr ]            (* keyed *)
+            | ":" Name [ "=" expr ]                   (* shorthand *)
+            | "..." Name ;                            (* rest, last only *)
+
+(* Assignments and updates *)
+assign      = desttarget { "," desttarget } "=" exprlist ;
+desttarget  = dest | destpattern ;
+destpattern = pattern ;                    (* recursively replaces target with desttarget *)
+dest        = Name | suffixedexp ( "." Name | "[" expr "]" ) ;
+update      = dest updateop expr ;
+updateop    = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^="
+            | "..=" | "&=" | "|=" | "<<=" | ">>=" ;
+callstat    = suffixedexp args ;
+
+(* Expressions, lowest precedence first; ".." and "^" are right-associative *)
+exprlist    = expr { "," expr } ;
+expr        = andexp { "or" andexp } ;
+andexp      = cmpexp { "and" cmpexp } ;
+cmpexp      = borexp { ( "<" | ">" | "<=" | ">=" | "==" | "!=" ) borexp } ;
+borexp      = bxorexp { "|" bxorexp } ;
+bxorexp     = bandexp { "~" bandexp } ;
+bandexp     = shiftexp { "&" shiftexp } ;
+shiftexp    = catexp { ( "<<" | ">>" ) catexp } ;
+catexp      = addexp [ ".." catexp ] ;
+addexp      = mulexp { ( "+" | "-" ) mulexp } ;
+mulexp      = unexp { ( "*" | "/" | "//" | "%" ) unexp } ;
+unexp       = ( "not" | "#" | "-" | "~" ) unexp | powexp ;
+powexp      = simpleexp [ "^" unexp ] ;
+
+simpleexp   = "nil" | "true" | "false" | Numeral | String
+            | fnlit | table | ifexp | [ labeldef ] block
+            | suffixedexp ;
+suffixedexp = primaryexp { "." Name | "[" expr "]" | args } ;
+primaryexp  = Name | "(" expr ")" ;
+
+fnlit       = "fn" "(" [ params ] ")" body "end" ;
+params      = param { "," param } [ "," "..." Name ] [ "," ]
+            | "..." Name [ "," ] ;
+param       = Name [ "=" expr ] ;
+
+(* Constructors and call arguments share one entry syntax *)
+table       = "{" [ fields ] "}" ;
+args        = "(" [ fields ] ")" ;
+fields      = field { "," field } [ "," ] ;
+field       = expr
+            | Name ":" expr
+            | ":" Name
+            | "[" expr "]" ":" expr
+            | "..." expr ;
+```
+
+## Parsing rules
+
+1. **Greedy suffixes.** A name or parenthesized expression consumes all following `.`, `[...]`, and `(...)` suffixes. A statement ending in a call is a call statement; an assignment or update destination must be a bare name or end in a field or index. Thus `x = f` followed by `(g)()` parses as `x = f(g)()`; write `x = f; (g)()` for two statements.
+2. **Greedy `until` test.** `until` parses a full expression: `const x = repeat break 1 until true and false` parses the test as `true and false`. Parenthesize the loop to apply an outer operator: `(repeat break 1 until true) and false`.
+3. **Statement starts.** Only names and parenthesized expressions accept suffixes (write `(fn() end)()` to call a literal). A statement starting with `{` begins a destructuring assignment. Inside a field list, `Name ":"` begins a keyed field.
+4. **Contextual modifiers.** After `const`, `rec` or `close` is treated as a modifier only when immediately followed by another `Name`. `const rec = 1` and `const close = api.close` are ordinary declarations.
+5. **Exit lists.** After `break`, `@a:` starts a labeled expression in the result list, while `@a` without a colon names the jump target. Any expression following `return` or `break` belongs to its result list even across a newline.
