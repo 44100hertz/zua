@@ -357,7 +357,7 @@ pub fn VM::op_bnot(self : VM, v : Value) -> Value raise ZuaErr {
 /// Unary `#v` (`__len` receives 1 operand).
 pub fn VM::op_len(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
-    Str(b) => Value::Num(b.length().to_double())
+    Str(b) => Value::Num(utf8_scalar_len(b).to_double())
     Table(t) =>
       match get_metamethod(v, "__len") {
         Nil => Value::Num(t.raw_span().to_double())
@@ -463,6 +463,7 @@ pub fn VM::set_table(
   for _step = 0; _step < MAX_TAG_LOOP; _step = _step + 1 {
     match cur {
       Table(t) => {
+        t.require_mutable()
         let existing = t.raw_get(key)
         match existing {
           Nil =>

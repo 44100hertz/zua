@@ -1,6 +1,6 @@
 # Zua
 
-Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, conditional indexing (`?.`, `?[...]`), unified IEEE 754 numbers, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow.
+Zua is a small, embeddable language inspired by Lua. It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, conditional indexing (`?.`, `?[...]`), unified IEEE 754 numbers, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow. Tables can also be recursively immutable snapshots. Strings are UTF-8, with Unicode scalar positions by default and explicit byte operations.
 
 ## Example
 
@@ -28,6 +28,7 @@ Requires [MoonBit](https://www.moonbitlang.com/) (`moon`), Make, and Python 3 (f
 make                    # builds native ./zua binary
 make wasm               # builds WasmGC ./zua.wasm artifact
 ./zua -e 'const xs = {4, 13, 21} => xs[0]'
+./zua -e 'const t = const {end: "你好"} => #t.end'
 ./zua examples/find.zua
 make test               # runs MoonBit tests (native, wasm-gc, js) + CLI suite
 ```
@@ -43,6 +44,7 @@ For output inside a program, import `print` from `std.io`: `const {:print} = req
 
 ## Documentation
 
+- [Roadmap](docs/roadmap.md) and [rejected features](docs/rejected-features.md) — read before proposing language changes
 - [Language reference](docs/language.md) — semantics, scoping, tables, calls, modules, and standard library
 - [Grammar](docs/grammar.md) — lexical structure, EBNF, and parsing rules
 - [Architecture & design notes](docs/architecture.md) — MoonBit bytecode VM, WasmGC/native targets, forward-pressure extensibility, and back-pressure semantic decisions

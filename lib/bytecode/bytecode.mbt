@@ -24,8 +24,8 @@ pub(all) struct UpvalDesc {
 
 ///|
 /// Register-based bytecode instructions for the Zua VM.
-/// Using an algebraic enum keeps the ISA open-ended for future language features
-/// (`match`, pipes, immutable collections, regexes) with no bitfield or 255-register ceiling.
+/// Each variant carries its own operands without fixed-width instruction fields
+/// or a 255-register ceiling.
 #derive(Eq, @debug.Debug)
 pub(all) enum Op {
   // Constants & moves
@@ -48,6 +48,8 @@ pub(all) enum Op {
 
   // Tables
   NewTable(Int32) // dst
+  Snapshot(Int32) // replace the completed constructor with its immutable graph
+  CheckPattern(Int32) // require a table even for an empty pattern
   GetTable(Int32, Int32, Int32) // dst, tbl, key (respects __index)
   SetTable(Int32, Int32, Int32) // tbl, key, val (respects __newindex)
   RawSet(Int32, Int32, Int32) // tbl, key, val (bypasses metamethods)

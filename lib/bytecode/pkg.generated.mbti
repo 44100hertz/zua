@@ -49,6 +49,8 @@ pub(all) enum Op {
   MarkIterClose(Int32)
   CloseTo(Int32)
   NewTable(Int32)
+  Snapshot(Int32)
+  CheckPattern(Int32)
   GetTable(Int32, Int32, Int32)
   SetTable(Int32, Int32, Int32)
   RawSet(Int32, Int32, Int32)

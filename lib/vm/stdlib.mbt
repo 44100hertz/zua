@@ -1,6 +1,7 @@
 ///|
-/// Validate that a rest table contains only non-negative integer keys (no string keys).
-/// Returns the dense positional slice `0..<raw_span` (with Nil for gaps).
+/// Validate that a rest table contains only non-negative safe-integer keys.
+/// Raises `unexpected argument` for string, boolean, reference, negative or
+/// fractional keys. Returns the dense positional slice `0..<raw_span` with Nil gaps.
 fn extract_positional_only(
   pos_args : Array[Value],
   args_tbl : ZTable?,
@@ -20,11 +21,11 @@ fn extract_positional_only(
                 if MAX_SAFE_INT - base_len < ki {
                   raise err_str("table position overflow")
                 }
-              _ => ()
+              _ => raise err_str("unexpected argument " + format_value(k))
             }
           Str(s) =>
             raise err_str("unexpected argument " + bytes_to_string_lossy(s))
-          _ => ()
+          _ => raise err_str("unexpected argument " + format_value(k))
         }
       }
       let span = tbl.raw_span()
@@ -140,7 +141,7 @@ fn VM::init_builtins(self : VM) -> Unit {
     },
   }
   let setmetatable_fn = self.make_fixed_fn("setmetatable", ["t", "mt"], (
-    _vm,
+    vm,
     args,
   ) => {
     let tbl = match args[0] {
@@ -152,9 +153,9 @@ fn VM::init_builtins(self : VM) -> Unit {
           ")",
         )
     }
-    match args[1] {
-      Nil => tbl.metatable = None
-      Table(mt) => tbl.metatable = Some(mt)
+    let mt = match args[1] {
+      Nil => None
+      Table(mt) => Some(mt)
       _ =>
         raise err_str(
           "bad argument #2 to 'setmetatable' (nil or table expected, got " +
@@ -162,7 +163,23 @@ fn VM::init_builtins(self : VM) -> Unit {
           ")",
         )
     }
-    Value::Table(tbl)
+    if tbl.frozen {
+      // Functional update: the old table and its metatable stay untouched.
+      let copy = vm.new_table()
+      for entry in tbl.raw_entries() {
+        let (k, v) = entry
+        copy.raw_set(k, v)
+      }
+      copy.metatable = match mt {
+        Some(m) => Some(vm.snapshot(m))
+        None => None
+      }
+      copy.frozen = true
+      Value::Table(copy)
+    } else {
+      tbl.set_metatable(mt)
+      Value::Table(tbl)
+    }
   })
   self.require_fn = Value::NativeFn(require_fn)
   self.error_fn = Value::NativeFn(error_fn)
@@ -171,6 +188,17 @@ fn VM::init_builtins(self : VM) -> Unit {
   self.pcall_id = pcall_id
   self.pcall_fn = Value::NativeFn(pcall_fn)
   self.setmetatable_fn = Value::NativeFn(setmetatable_fn)
+}
+
+///|
+/// Default module allowlist for bundled front ends. Embedders still supply
+/// their own resolver, which is consulted even on cache hits.
+pub fn is_std_module(name : String) -> Bool {
+  name == "std.io" ||
+  name == "std.math" ||
+  name == "std.coroutine" ||
+  name == "std.iter" ||
+  name == "std.string"
 }
 
 ///|
@@ -223,6 +251,29 @@ pub fn VM::do_require(self : VM, name_val : Value) -> Value raise ZuaErr {
 ///|
 /// Initialize the built-in standard library modules.
 fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
+  let iter = self.new_table()
+  iter.raw_set_str(
+    "entries",
+    NativeFn(
+      self.make_fixed_fn("entries", ["t"], (vm, args) => {
+        let t = expect_table(args[0], "entries expects a table")
+        let pairs = t.raw_entries()
+        let mut i = 0
+        NativeFn(
+          vm.make_fixed_fn("entries iterator", [], (vm, _) => {
+            if i == pairs.length() {
+              return Nil
+            }
+            let (key, value) = pairs[i]
+            i += 1
+            vm.make_pair(key, value)
+          }),
+        )
+      }),
+    ),
+  )
+  self.std_libs["std.iter"] = iter
+
   // std.io
   let io_tbl = self.new_table()
   let print_fn = self.make_pos_var_fn("print", (vm, args) => {
@@ -494,4 +545,6 @@ fn VM::init_std_libs(self : VM) -> Unit raise ZuaErr {
   co_tbl.raw_set_str("close", Value::NativeFn(close_fn))
   co_tbl.raw_set_str("wrap", Value::NativeFn(wrap_fn))
   self.std_libs["std.coroutine"] = co_tbl
+
+  self.init_std_string()
 }

@@ -18,7 +18,7 @@ fn simple_vm(printed : Array[String]) -> @vm.VM {
     make_test_host(
       printed,
       fn(name) {
-        if name == "std.io" || name == "std.math" || name == "std.coroutine" {
+        if @vm.is_std_module(name) {
           @vm.ModuleTarget::Std(name)
         } else {
           @vm.ModuleTarget::Denied("denied")
@@ -289,6 +289,34 @@ test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
 }
 
 ///|
+test "snapshot bytecode prevents writes from the host" {
+  let vm = simple_vm([])
+  let proto = mk_proto("snap.zua", [], false, 1, [], [], [], [
+    @bytecode.Op::NewTable(0),
+    @bytecode.Op::Snapshot(0),
+    @bytecode.Op::Return(0),
+  ])
+  let t = match vm.run_proto(proto) {
+    Ok(Table(t)) => t
+    _ => abort("expected a snapshot")
+  }
+  try {
+    t.raw_set_str("x", @vm.Value::Num(1.0))
+    fail("host write to immutable table succeeded")
+  } catch {
+    @vm.ZuaErr(e) => assert_str(e, "cannot modify immutable table")
+    other => raise other
+  }
+  try {
+    t.set_metatable(Some(vm.new_table()))
+    fail("host metatable write to immutable table succeeded")
+  } catch {
+    @vm.ZuaErr(e) => assert_str(e, "cannot modify immutable table")
+    other => raise other
+  }
+}
+
+///|
 test "zero-based sparse tables, raw_span, and std.table removal" {
   let vm = simple_vm([])
   let t = vm.new_table()
@@ -297,8 +325,7 @@ test "zero-based sparse tables, raw_span, and std.table removal" {
     @vm.Value::Str(@utf8.encode("tag")),
     @vm.Value::Str(@utf8.encode("ok")),
   )
-  // Dense array must stay empty for huge sparse key!
-  assert_eq(t.arr.length(), 0)
+  assert_eq(t.raw_entries().length(), 2)
   assert_eq(t.raw_span(), 1000000001L)
   // -0.0 key normalizes to 0
   t.raw_set(@vm.Value::Num(-0.0), @vm.Value::Num(12.0))
@@ -666,9 +693,9 @@ test "const close reverse order, error replacement, and pcall" {
   }
   mt.raw_set_str("__close", @vm.Value::NativeFn(close_native))
   let r1 = vm.new_table()
-  r1.metatable = Some(mt)
+  r1.set_metatable(Some(mt))
   let r2 = vm.new_table()
-  r2.metatable = Some(mt)
+  r2.set_metatable(Some(mt))
   let p_rep = mk_proto(
     "rep.zua",
     [],
@@ -737,7 +764,9 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
 
   let make_res = fn(name : String) -> @vm.Value {
     let t = vm.new_table()
-    t.metatable = Some(mt)
+    t.set_metatable(Some(mt)) catch {
+      _ => abort("fresh table must be mutable")
+    }
     t.raw_set_str("name", @vm.Value::Str(@utf8.encode(name))) catch {
       _ => ()
     }
@@ -1125,7 +1154,7 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
   mt.raw_set_str("__bnot", @vm.Value::Closure(u_cl))
   mt.raw_set_str("__len", @vm.Value::Closure(u_cl))
   let o = vm.new_table()
-  o.metatable = Some(mt)
+  o.set_metatable(Some(mt))
   assert_true(vm.op_neg(@vm.Value::Table(o)) is Table(_))
   assert_true(vm.op_bnot(@vm.Value::Table(o)) is Table(_))
   assert_true(vm.op_len(@vm.Value::Table(o)) is Table(_))
@@ -1144,8 +1173,8 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
   eq_mt.raw_set_str("__le", @vm.Value::NativeFn(yes_fn))
   let a = vm.new_table()
   let b = vm.new_table()
-  a.metatable = Some(eq_mt)
-  b.metatable = Some(eq_mt)
+  a.set_metatable(Some(eq_mt))
+  b.set_metatable(Some(eq_mt))
   assert_true(vm.val_eq(@vm.Value::Table(a), @vm.Value::Table(b)))
   assert_true(vm.val_lt(@vm.Value::Table(a), @vm.Value::Table(b)))
   assert_true(vm.val_le(@vm.Value::Table(a), @vm.Value::Table(b)))
@@ -1256,7 +1285,7 @@ test "MarkIterClose registers table with __close and ignores plain table" {
   }
   mt.raw_set_str("__close", @vm.Value::NativeFn(close_nf))
   let closable = vm.new_table()
-  closable.metatable = Some(mt)
+  closable.set_metatable(Some(mt))
   let plain = vm.new_table()
   let p = mk_proto("iter_close.zua", ["a", "b"], false, 4, [], [], [], [
     @bytecode.Op::MarkIterClose(0),
@@ -1295,7 +1324,7 @@ test "coroutine.wrap closes on error and re-raises" {
   }
   mt.raw_set_str("__close", @vm.Value::NativeFn(close_nf))
   let h = vm.new_table()
-  h.metatable = Some(mt)
+  h.set_metatable(Some(mt))
 
   let co_tbl = vm.std_libs["std.coroutine"]
   let wrap_fn = co_tbl.raw_get_str("wrap")

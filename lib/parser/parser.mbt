@@ -3,6 +3,7 @@
 priv struct Parser {
   tokens : Array[@token.Token]
   mut pos : Int32
+  brace_suffix : Map[Int32, Bool]
 }
 
 ///|
@@ -164,6 +165,61 @@ fn utf8_str_expr(name : String, line : Int32) -> @ast.Expr {
 }
 
 ///|
+/// Spelling for a field name or field suffix; reserved words are allowed
+/// here even though they cannot be used as binding names.
+fn field_name(kind : @token.TokenKind) -> String? {
+  match kind {
+    Name(name) => Some(name)
+    And
+    | Break
+    | Const
+    | Continue
+    | Do
+    | Else
+    | ElseIf
+    | End
+    | False
+    | Fn
+    | For
+    | If
+    | In
+    | Local
+    | Nil
+    | Not
+    | Or
+    | Repeat
+    | Return
+    | Then
+    | True
+    | Until
+    | While => Some(kind_name(kind))
+    _ => None
+  }
+}
+
+///|
+/// Consume the shared keyed-field prefix only when the colon is present.
+fn Parser::take_field_key(self : Parser) -> String? {
+  if self.peek(offset=1) == Colon && field_name(self.peek()) is Some(name) {
+    self.pos += 2
+    return Some(name)
+  }
+  None
+}
+
+///|
+fn Parser::parse_field_name(self : Parser) -> @ast.Ident raise @ast.ParseError {
+  let tok = self.peek_token()
+  match field_name(tok.kind) {
+    Some(name) => {
+      ignore(self.advance())
+      { name, line: tok.line, }
+    }
+    None => fail(tok.line, "expected field name, got \{kind_name(tok.kind)}")
+  }
+}
+
+///|
 fn bin_op_info(kind : @token.TokenKind) -> (@ast.BinOp, Int32, Bool)? {
   match kind {
     Or => Some((Or, 1, false))
@@ -256,14 +312,12 @@ fn Parser::parse_fields(
       let val = self.parse_expr()
       items.push(@ast.Field::Computed(key, val, field_line))
     } else {
-      match (self.peek(), self.peek(offset=1)) {
-        (Name(key_name), Colon) => {
-          ignore(self.advance())
-          ignore(self.advance())
+      match self.take_field_key() {
+        Some(key_name) => {
           let val = self.parse_expr()
           items.push(@ast.Field::Named(key_name, val, field_line))
         }
-        _ => {
+        None => {
           let val = self.parse_expr()
           items.push(@ast.Field::Positional(val, field_line))
         }
@@ -278,24 +332,19 @@ fn Parser::parse_fields(
 }
 
 ///|
-fn Parser::parse_suffixed_expr(
+/// Parse one suffix loop after an atom (field/index access, optional chain
+/// steps and calls).
+fn Parser::parse_suffixes(
   self : Parser,
+  atom : @ast.Expr,
 ) -> @ast.Expr raise @ast.ParseError {
-  let mut expr = if self.peek() == LParen {
-    let line = self.line()
-    ignore(self.advance())
-    let inner = self.parse_expr()
-    self.need(RParen)
-    @ast.Expr::Paren(inner, line)
-  } else {
-    @ast.Expr::Name(self.parse_name())
-  }
+  let mut expr = atom
   let mut opt_steps : Array[@ast.ChainStep]? = None
   let mut opt_line : Int32 = expr.line()
   while true {
     let line = self.line()
     if self.take(Dot) {
-      let field = self.parse_name()
+      let field = self.parse_field_name()
       let key = utf8_str_expr(field.name, field.line)
       match opt_steps {
         Some(steps) => steps.push(@ast.ChainStep::Index(key, line))
@@ -309,7 +358,7 @@ fn Parser::parse_suffixed_expr(
         None => expr = @ast.Expr::Index(expr, key, line)
       }
     } else if self.take(QuestionDot) {
-      let field = self.parse_name()
+      let field = self.parse_field_name()
       let step = @ast.ChainStep::OptIndex(
         utf8_str_expr(field.name, field.line),
         line,
@@ -354,12 +403,13 @@ fn Parser::parse_target(
   is_dest : Bool,
 ) -> @ast.Target raise @ast.ParseError {
   let start_line = self.line()
-  if !self.take(LBrace) {
+  if self.peek() != LBrace || (is_dest && self.brace_has_suffix(self.pos)) {
     if !is_dest {
       return @ast.Target::Name(self.parse_name())
     }
-    return expr_to_target(self.parse_suffixed_expr())
+    return expr_to_target(self.parse_primary())
   }
+  self.need(LBrace)
   let fields : Array[@ast.PatField] = []
   let mut rest : @ast.Target? = None
   let mut pos_count = 0
@@ -379,13 +429,10 @@ fn Parser::parse_target(
       let id = self.parse_name()
       (@ast.PatKey::Named(id.name), @ast.Target::Name(id))
     } else {
-      match (self.peek(), self.peek(offset=1)) {
-        (Name(key_name), Colon) => {
-          ignore(self.advance())
-          ignore(self.advance())
+      match self.take_field_key() {
+        Some(key_name) =>
           (@ast.PatKey::Named(key_name), self.parse_target(is_dest))
-        }
-        _ => {
+        None => {
           let k = @ast.PatKey::Pos(pos_count)
           pos_count += 1
           (k, self.parse_target(is_dest))
@@ -512,6 +559,30 @@ fn Parser::parse_control(self : Parser) -> @ast.Control raise @ast.ParseError {
 fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
   let tok = self.peek_token()
   match tok.kind {
+    Not => {
+      ignore(self.advance())
+      return @ast.Expr::Unary(Not, self.parse_expr_prec(11), tok.line)
+    }
+    Hash => {
+      ignore(self.advance())
+      return @ast.Expr::Unary(Len, self.parse_expr_prec(11), tok.line)
+    }
+    Minus => {
+      ignore(self.advance())
+      return @ast.Expr::Unary(Neg, self.parse_expr_prec(11), tok.line)
+    }
+    Tilde => {
+      ignore(self.advance())
+      return @ast.Expr::Unary(BNot, self.parse_expr_prec(11), tok.line)
+    }
+    DotDotDot =>
+      fail(
+        tok.line,
+        "spread is only valid in table constructors and call arguments",
+      )
+    _ => ()
+  }
+  let atom = match tok.kind {
     Nil => {
       ignore(self.advance())
       @ast.Expr::Nil(tok.line)
@@ -533,7 +604,14 @@ fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
       @ast.Expr::Str(v, tok.line)
     }
     Fn => @ast.Expr::Fn(self.parse_fn_lit())
-    Name(_) | LParen => self.parse_suffixed_expr()
+    Name(_) => @ast.Expr::Name(self.parse_name())
+    LParen => {
+      let line = self.line()
+      ignore(self.advance())
+      let inner = self.parse_expr()
+      self.need(RParen)
+      @ast.Expr::Paren(inner, line)
+    }
     If | At | Do | For | While | Repeat =>
       @ast.Expr::Control(self.parse_control())
     LBrace => {
@@ -541,29 +619,15 @@ fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
       let fields = self.parse_fields(RBrace)
       @ast.Expr::Table(fields, tok.line)
     }
-    Not => {
+    Const => {
       ignore(self.advance())
-      @ast.Expr::Unary(Not, self.parse_expr_prec(11), tok.line)
+      self.need(LBrace)
+      let fields = self.parse_fields(RBrace)
+      @ast.Expr::ConstTable(fields, tok.line)
     }
-    Hash => {
-      ignore(self.advance())
-      @ast.Expr::Unary(Len, self.parse_expr_prec(11), tok.line)
-    }
-    Minus => {
-      ignore(self.advance())
-      @ast.Expr::Unary(Neg, self.parse_expr_prec(11), tok.line)
-    }
-    Tilde => {
-      ignore(self.advance())
-      @ast.Expr::Unary(BNot, self.parse_expr_prec(11), tok.line)
-    }
-    DotDotDot =>
-      fail(
-        tok.line,
-        "spread is only valid in table constructors and call arguments",
-      )
     _ => fail(tok.line, "expected expression, got \{kind_name(tok.kind)}")
   }
+  self.parse_suffixes(atom)
 }
 
 ///|
@@ -590,6 +654,76 @@ fn Parser::parse_expr_prec(
 ///|
 fn Parser::parse_expr(self : Parser) -> @ast.Expr raise @ast.ParseError {
   self.parse_expr_prec(0)
+}
+
+///|
+/// Classify an expression at statement start. Only calls, control constructs,
+/// assignments and updates are statements; plain values are rejected.
+fn Parser::parse_expr_stmt(
+  self : Parser,
+  first_expr : @ast.Expr,
+  start_line : Int32,
+) -> @ast.Stmt raise @ast.ParseError {
+  match first_expr {
+    Call(base, fields, call_line) => @ast.Stmt::Call(base, fields, call_line)
+    OptChain(base, steps, chain_line) if steps.length() > 0 &&
+      (match steps[steps.length() - 1] {
+        Call(_, _) => true
+        _ => false
+      }) => @ast.Stmt::OptCall(base, steps, chain_line)
+    Control(ctrl) => @ast.Stmt::Control(ctrl)
+    _ => {
+      let target = expr_to_target(first_expr)
+      match update_op(self.peek()) {
+        Some(op) => {
+          match target {
+            Name(id) if id.name == "_" => fail(start_line, "invalid update")
+            Pattern(_) => fail(start_line, "invalid update")
+            _ => ()
+          }
+          ignore(self.advance())
+          let val = self.parse_expr()
+          @ast.Stmt::Update(target, op, val, start_line)
+        }
+        None => {
+          self.need(Assign)
+          let value = self.parse_expr()
+          @ast.Stmt::Assign(target, value, start_line)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A brace-led destination can be a pattern or an indexed constructor.
+/// Cache nested pairs during lookahead so even deeply nested assignment
+/// patterns need only one linear scan. No expression parsing or backtracking.
+fn Parser::brace_has_suffix(self : Parser, start : Int32) -> Bool {
+  if self.brace_suffix.get(start) is Some(found) {
+    return found
+  }
+  let stack : Array[Int32] = []
+  for i = start; i < self.tokens.length(); i = i + 1 {
+    match self.tokens[i].kind {
+      LBrace => stack.push(i)
+      RBrace => {
+        guard stack.pop() is Some(open) else { return false }
+        let suffix = i + 1 < self.tokens.length() &&
+          (match self.tokens[i + 1].kind {
+            Dot | QuestionDot | LBracket | QuestionLBracket | LParen => true
+            _ => false
+          })
+        self.brace_suffix[open] = suffix
+        if open == start {
+          return suffix
+        }
+      }
+      Eof => break
+      _ => ()
+    }
+  }
+  false
 }
 
 ///|
@@ -636,6 +770,9 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
       }
       @ast.Stmt::Continue(label, start_line)
     }
+    Const if self.peek(offset=1) == LBrace &&
+      self.brace_has_suffix(self.pos + 1) =>
+      self.parse_expr_stmt(self.parse_primary(), start_line)
     Local | Const => {
       let is_const = tok.kind == Const
       ignore(self.advance())
@@ -674,50 +811,13 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
       let kind : @ast.DeclKind = if is_const { Const } else { Local }
       @ast.Stmt::Decl(kind, target, value, start_line)
     }
-    If | At | Do | For | While | Repeat =>
-      @ast.Stmt::Control(self.parse_control())
-    LBrace => {
+    LBrace if !self.brace_has_suffix(self.pos) => {
       let target = self.parse_target(true)
-      match update_op(self.peek()) {
-        Some(_) => fail(start_line, "invalid update")
-        None => ()
-      }
       self.need(Assign)
       let value = self.parse_expr()
       @ast.Stmt::Assign(target, value, start_line)
     }
-    _ => {
-      let first_expr = self.parse_suffixed_expr()
-      match first_expr {
-        Call(base, fields, call_line) =>
-          @ast.Stmt::Call(base, fields, call_line)
-        OptChain(base, steps, chain_line) if steps.length() > 0 &&
-          (match steps[steps.length() - 1] {
-            Call(_, _) => true
-            _ => false
-          }) => @ast.Stmt::OptCall(base, steps, chain_line)
-        _ => {
-          let target = expr_to_target(first_expr)
-          match update_op(self.peek()) {
-            Some(op) => {
-              match target {
-                Name(id) if id.name == "_" => fail(start_line, "invalid update")
-                Pattern(_) => fail(start_line, "invalid update")
-                _ => ()
-              }
-              ignore(self.advance())
-              let val = self.parse_expr()
-              @ast.Stmt::Update(target, op, val, start_line)
-            }
-            None => {
-              self.need(Assign)
-              let value = self.parse_expr()
-              @ast.Stmt::Assign(target, value, start_line)
-            }
-          }
-        }
-      }
-    }
+    _ => self.parse_expr_stmt(self.parse_primary(), start_line)
   }
 }
 
@@ -741,7 +841,7 @@ fn Parser::parse_body(self : Parser) -> @ast.Block raise @ast.ParseError {
 ///|
 /// Parse a Zua token stream into an AST block.
 pub fn parse(tokens : Array[@token.Token]) -> @ast.Block raise @ast.ParseError {
-  let parser = { tokens, pos: 0, }
+  let parser = { tokens, pos: 0, brace_suffix: Map([]), }
   let chunk = parser.parse_body()
   if parser.peek() != Eof {
     let tok = parser.peek_token()

@@ -10,7 +10,7 @@ fn main {
     #|const {idx, val} = find({4, 13, 21}, limit: 10)
     #|=> tostring(idx) .. ":" .. tostring(val)
   let resolve = fn(name : String) -> @vm.ModuleTarget {
-    if name == "std.io" || name == "std.math" || name == "std.coroutine" {
+    if @vm.is_std_module(name) {
       @vm.ModuleTarget::Std(name)
     } else {
       @vm.ModuleTarget::Denied(name)

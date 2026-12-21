@@ -8,7 +8,7 @@ fn eval_zua(
     match modules.get(name) {
       Some(src) => @vm.ModuleTarget::Authorized(name + ".zua", fn() { src })
       None =>
-        if name == "std.io" || name == "std.math" || name == "std.coroutine" {
+        if @vm.is_std_module(name) {
           @vm.ModuleTarget::Std(name)
         } else {
           @vm.ModuleTarget::Denied(name)
@@ -106,6 +106,56 @@ test "single-valued control flow returns nil when no exit fires" {
     #|  return if b then => 1 end
     #|end
     #|=> f(false) == nil and f(true) == 1
+  assert_eq(eval_zua(src), Ok("true"))
+}
+
+///|
+test "nil deletes entries but only positional syntax advances the cursor" {
+  let src =
+    #|const {:print} = require("std.io")
+    #|const empty = {[2]: nil}
+    #|const deleted = {[2]: false, [2]: nil}
+    #|const direct = {nil, 42}
+    #|const spread = {...{nil}, 42}
+    #|print(#empty, #deleted, #direct, direct[1], #spread, spread[0])
+    #|const {ok, value} = pcall(fn() end)
+    #|print(ok, value)
+  assert_eq(eval_zua(src), Ok("0\t0\t2\t42\t1\t42\ntrue\tnil"))
+}
+
+///|
+test "pattern reads see __index but rest and spread copy only raw entries" {
+  let src =
+    #|local reads = 0
+    #|const key = {}
+    #|const t = setmetatable({[key]: false, [1000000000]: 7}, {
+    #|  __index: fn(self, k) reads += 1 => 8 end,
+    #|  __len: fn(self) => 0 end,
+    #|})
+    #|const {:virtual, ...rest} = t
+    #|const copy = {...t}
+    #|=> virtual == 8 and reads == 1 and rest.virtual == nil and copy.virtual == nil
+    #|   and rest[key] == false and copy[key] == false and #copy == 1000000001
+  assert_eq(eval_zua(src), Ok("true"))
+}
+
+///|
+test "computed arguments and spread agree on fixed parameters and sparse rest" {
+  let src =
+    #|const f = fn(x, ...rest) => x == false and #rest == 3 and rest[2] == 7 and rest.tag == 9 end
+    #|const name = "x"
+    #|const args = {[name]: false, [3]: 7, tag: 9}
+    #|=> f([name]: false, [3]: 7, tag: 9) and f(...args) and args[3] == 7
+  assert_eq(eval_zua(src), Ok("true"))
+}
+
+///|
+test "UTF-8 escape sequences agree with literals without normalizing keys" {
+  let src =
+    #|const composed = "é"
+    #|const decomposed = "e\u{301}"
+    #|const t = {[composed]: 1, [decomposed]: 2}
+    #|=> t["\xC3\xA9"] == 1 and t["e" .. "\u{301}"] == 2 and "\u{1F600}" == "😀"
   assert_eq(eval_zua(src), Ok("true"))
 }
 

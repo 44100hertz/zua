@@ -32,11 +32,11 @@ fn read_source(file : String) -> Result[String, String] {
   } else {
     zua_read_file(@utf8.encode(file), ok)
   }
-  let text = @utf8.decode_lossy(raw)
   if ok.val == 0 {
-    Err("\{file}: \{text}")
-  } else {
-    Ok(text)
+    return Err("\{file}: \{@utf8.decode_lossy(raw)}")
+  }
+  Ok(@utf8.decode(raw)) catch {
+    _ => Err("\{file}: invalid UTF-8 in source")
   }
 }
 
@@ -71,11 +71,6 @@ fn split_module_arg(s : String) -> (String, String)? {
   let name = s[:eq].to_owned()
   let file = s[eq + 1:].to_owned()
   Some((name, file))
-}
-
-///|
-fn is_std_module(name : String) -> Bool {
-  name == "std.io" || name == "std.math" || name == "std.coroutine"
 }
 
 ///|
@@ -165,7 +160,7 @@ fn main {
           }
         })
       None =>
-        if is_std_module(name) {
+        if @vm.is_std_module(name) {
           @vm.ModuleTarget::Std(name)
         } else {
           @vm.ModuleTarget::Denied(name)

@@ -224,7 +224,12 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
   while !self.is_eof() {
     let c = self.advance()
     if c == quote {
-      return buf.to_bytes()
+      let bytes = buf.to_bytes()
+      ignore(@utf8.decode(bytes)) catch {
+        _ =>
+          raise @token.LexError(start_line, "invalid UTF-8 in string literal")
+      }
+      return bytes
     }
     if c == '\n' {
       raise @token.LexError(start_line, "unfinished string")

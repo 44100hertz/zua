@@ -26,6 +26,8 @@ pub fn format_value(Value) -> String
 
 pub fn get_metamethod(Value, String) -> Value
 
+pub fn is_std_module(String) -> Bool
+
 pub fn is_truthy(Value) -> Bool
 
 pub fn type_name(Value) -> String
@@ -174,16 +176,7 @@ pub(all) struct ZNativeFn {
   func : (VM, Array[Value], ZTable?) -> Value raise ZuaErr
 }
 
-pub(all) struct ZTable {
-  id : Int64
-  mut metatable : ZTable?
-  arr : Array[Value]
-  hash : Map[TableKey, Value]
-  ref_keys : Map[TableKey, Value]
-  mut has_max_pos : Bool
-  mut max_pos_key : Int64
-  mut span_dirty : Bool
-}
+type ZTable
 pub fn ZTable::new(Int64) -> Self
 pub fn ZTable::raw_entries(Self) -> Array[(Value, Value)]
 pub fn ZTable::raw_get(Self, Value) -> Value
@@ -191,6 +184,7 @@ pub fn ZTable::raw_get_str(Self, String) -> Value
 pub fn ZTable::raw_set(Self, Value, Value) -> Unit raise ZuaErr
 pub fn ZTable::raw_set_str(Self, String, Value) -> Unit raise ZuaErr
 pub fn ZTable::raw_span(Self) -> Int64 raise ZuaErr
+pub fn ZTable::set_metatable(Self, Self?) -> Unit raise ZuaErr
 
 pub(all) struct ZThread {
   id : Int64

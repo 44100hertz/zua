@@ -275,16 +275,19 @@ test "quoted strings and escapes" {
     { kind: Name("y"), line: 3, },
     { kind: Eof, line: 3, },
   ])
-  // Hex escapes (raw bytes, including invalid UTF-8 bytes)
-  assert_eq(kinds("\"\\x00\\x0a\\x7F\\x80\\xFF\""), [
-    Str(b"\x00\x0A\x7F\x80\xFF"),
+  // Byte escapes may form a scalar together; validate the completed literal.
+  assert_eq(kinds("\"\\x00\\x0a\\x7F\\xC3\\xA9\""), [
+    Str(b"\x00\x0A\x7F\xC3\xA9"),
     Eof,
   ])
-  // Decimal escapes
-  assert_eq(kinds("\"\\0\\65\\255\\007\\65a\""), [
-    Str(b"\x00\x41\xFF\x07\x41a"),
+  assert_eq(kinds("\"\\0\\65\\195\\169\\007\\65a\""), [
+    Str(b"\x00\x41\xC3\xA9\x07\x41a"),
     Eof,
   ])
+  for
+    bad in ["\\x80", "\\xFF", "\\255", "\\xC3", "\\xC0\\xAF", "\\xED\\xA0\\x80"] {
+    assert_lex_error("\"" + bad + "\"", 1, "invalid UTF-8 in string literal")
+  }
   // Unicode escapes
   assert_eq(kinds("\"\\u{41}\\u{e9}\\u{4E2D}\\u{1F600}\""), [
     Str(b"A\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80"),

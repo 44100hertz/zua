@@ -217,78 +217,47 @@ pub fn bind_args(
     }
   }
 
-  match args_tbl {
-    None => ()
-    Some(tbl) => {
-      let entries = tbl.raw_entries()
-      if entries.length() > 0 {
-        let base_pos = pos_len.to_int64()
-        for i = 0; i < entries.length(); i = i + 1 {
-          let (k, v) = entries[i]
-          match v {
-            Nil => ()
-            _ =>
-              match k {
-                Num(kf) =>
-                  match double_to_safe_int(kf) {
-                    Some(ki) if ki >= 0L => {
-                      if MAX_SAFE_INT - base_pos < ki {
-                        raise err_str("table position overflow")
-                      }
-                      let index = base_pos + ki
-                      if index < nparams.to_int64() {
-                        let slot = index.to_int()
-                        if occupied[slot] {
-                          raise err_str(
-                            "multiple values for " +
-                            bytes_to_string_lossy(param_names[slot]),
-                          )
-                        }
-                        bound[slot] = v
-                        occupied[slot] = true
-                      } else {
-                        let excess_idx = index - nparams.to_int64()
-                        match rest {
-                          None =>
-                            raise err_str(
-                              "unexpected argument " + excess_idx.to_string(),
-                            )
-                          Some(rt) =>
-                            rt.raw_set(Value::Num(excess_idx.to_double()), v)
-                        }
-                      }
-                    }
-                    _ => ()
-                  }
-                Str(sk) => {
-                  let mut found_slot = -1
-                  for j = 0; j < nparams; j = j + 1 {
-                    if param_names[j] == sk {
-                      found_slot = j
-                      break
-                    }
-                  }
-                  if found_slot >= 0 {
-                    if occupied[found_slot] {
-                      raise err_str(
-                        "multiple values for " + bytes_to_string_lossy(sk),
-                      )
-                    }
-                    bound[found_slot] = v
-                    occupied[found_slot] = true
-                  } else {
-                    match rest {
-                      None =>
-                        raise err_str(
-                          "unexpected argument " + bytes_to_string_lossy(sk),
-                        )
-                      Some(rt) => rt.raw_set(Value::Str(sk), v)
-                    }
-                  }
-                }
-                _ => () // Other key types are ignored per spec
-              }
+  if args_tbl is Some(tbl) {
+    // Only positional keys participate in receiver shifts and rest rebasing.
+    // All other keys keep their identity unless consumed by name.
+    for entry in tbl.raw_entries() {
+      let (key, value) = entry
+      let mut leftover = key
+      let mut slot = -1
+      match key {
+        Num(k) =>
+          if double_to_safe_int(k) is Some(i) && i >= 0L {
+            if MAX_SAFE_INT - pos_len.to_int64() < i {
+              raise err_str("table position overflow")
+            }
+            let index = pos_len.to_int64() + i
+            if index < nparams.to_int64() {
+              slot = index.to_int()
+            } else {
+              leftover = Num((index - nparams.to_int64()).to_double())
+            }
           }
+        Str(name) =>
+          for j = 0; j < nparams; j = j + 1 {
+            if param_names[j] == name {
+              slot = j
+              break
+            }
+          }
+        _ => ()
+      }
+      if slot >= 0 {
+        if occupied[slot] {
+          raise err_str(
+            "multiple values for " + bytes_to_string_lossy(param_names[slot]),
+          )
+        }
+        bound[slot] = value
+        occupied[slot] = true
+      } else {
+        match rest {
+          Some(rt) => rt.raw_set(leftover, value)
+          None => raise err_str("unexpected argument " + format_value(leftover))
         }
       }
     }
@@ -1050,6 +1019,18 @@ fn VM::run_thread(self : VM, thread : ZThread, is_sync : Bool) -> ResumeResult {
         }
         CloseTo(from_reg) => {
           self.close_frame_tbcs(thread, frame, base + from_reg, Value::Nil)
+          Ok(None)
+        }
+        CheckPattern(reg) => {
+          let _ = expect_table(
+            thread.stack[base + reg],
+            "cannot destructure a non-table value",
+          )
+          Ok(None)
+        }
+        Snapshot(reg) => {
+          let t = expect_table(thread.stack[base + reg], "expected table")
+          thread.stack[base + reg] = Value::Table(self.snapshot(t))
           Ok(None)
         }
         NewTable(dst) => {

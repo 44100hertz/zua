@@ -81,6 +81,7 @@ pub(all) enum Expr {
   Paren(Expr, Int32)
   Fn(FnLit)
   Table(Array[Field], Int32)
+  ConstTable(Array[Field], Int32)
   Index(Expr, Expr, Int32)
   OptChain(Expr, Array[ChainStep], Int32)
   Call(Expr, Array[Field], Int32)

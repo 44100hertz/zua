@@ -139,9 +139,10 @@ fn key_to_value(k : TableKey, key_vals : Map[TableKey, Value]) -> Value {
 }
 
 ///|
-/// Mutable zero-based sparse table with bounded dense array part and exact cached raw span.
-pub(all) struct ZTable {
+/// Keep storage opaque: host code must go through the same checked writes as Zua.
+struct ZTable {
   id : Int64
+  mut frozen : Bool
   mut metatable : ZTable?
   arr : Array[Value]
   hash : Map[TableKey, Value]
@@ -157,6 +158,7 @@ pub(all) struct ZTable {
 pub fn ZTable::new(id : Int64) -> ZTable {
   {
     id,
+    frozen: false,
     metatable: None,
     arr: [],
     hash: {},
@@ -261,6 +263,7 @@ pub fn ZTable::raw_set(
   key : Value,
   val : Value,
 ) -> Unit raise ZuaErr {
+  self.require_mutable()
   let tk = match value_to_key(key) {
     Some(k) => k
     None =>

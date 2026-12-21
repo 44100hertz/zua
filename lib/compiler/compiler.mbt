@@ -94,7 +94,7 @@ priv enum PrepTarget {
   NameLocal(Int32)
   NameUpval(Int32)
   Index(Int32, Int32) // base_reg, key_reg
-  Pattern(Array[PrepPatField], PrepTarget?, Int32) // fields, rest, pos_count
+  Pattern(Array[PrepPatField], PrepTarget?, Int32, Int32) // fields, rest, pos_count, line
 }
 
 ///|
@@ -892,9 +892,11 @@ fn FnState::compile_expr_into(
       self.line = fn_lit.line
       let _ = self.emit(Closure(dst, proto_idx))
     }
-    Table(fields, line) => {
-      self.line = line
+    Table(fields, _) => self.build_table(fields, dst)
+    ConstTable(fields, line) => {
       self.build_table(fields, dst)
+      self.line = line
+      let _ = self.emit(Snapshot(dst))
     }
     Index(base, key, line) => {
       let base_reg = self.alloc_reg()
@@ -1080,6 +1082,8 @@ fn FnState::destructure_decl(
     Index(_, _, line) =>
       raise @bytecode.CompileError(line, "invalid binding target")
     Pattern(pat) => {
+      self.line = pat.line
+      let _ = self.emit(CheckPattern(val_reg))
       let consumed : Array[Bytes] = []
       for f in pat.fields {
         self.line = f.line
@@ -1295,7 +1299,7 @@ fn FnState::prepare_target(
         Some(r) => Some(self.prepare_target(r, seen))
         None => None
       }
-      Pattern(prep_fields, prep_rest, pat.pos_count)
+      Pattern(prep_fields, prep_rest, pat.pos_count, pat.line)
     }
   }
 }
@@ -1313,7 +1317,9 @@ fn FnState::extract_assign(
     NameLocal(dst) => writes.push(Local(dst, val_reg))
     NameUpval(idx) => writes.push(Upval(idx, val_reg))
     Index(base_reg, key_reg) => writes.push(Index(base_reg, key_reg, val_reg))
-    Pattern(fields, rest_opt, pos_count) => {
+    Pattern(fields, rest_opt, pos_count, line) => {
+      self.line = line
+      let _ = self.emit(CheckPattern(val_reg))
       let consumed : Array[Bytes] = []
       for f in fields {
         self.line = f.line

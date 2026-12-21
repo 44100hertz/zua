@@ -1336,6 +1336,43 @@ test "conditional indexing chains and optcall statements" {
 }
 
 ///|
+test "immutable constructor with keyword fields and greedy suffixes" {
+  let block = @parser.parse([
+    tok(Return),
+    tok(Const),
+    tok(LBrace),
+    tok(End),
+    tok(Colon),
+    nv(42.0),
+    tok(RBrace),
+    tok(Dot),
+    tok(End),
+    tok(LParen, line=2),
+    tok(RParen, line=2),
+    tok(Eof),
+  ])
+  match block.stmts {
+    [
+      Return(
+        Some(
+          Call(
+            Index(
+              ConstTable([Named("end", Num(42.0, _), _)], _),
+              Str(key, _),
+              _,
+            ),
+            [],
+            2,
+          ),
+        ),
+        _,
+      ),
+    ] => assert_eq(key, @utf8.encode("end"))
+    _ => abort("expected call on immutable constructor field")
+  }
+}
+
+///|
 test "missing trailing Eof token still terminates" {
   let b = @parser.parse([tok(Local), nm("x"), tok(Assign), nv(1.0)])
   assert_eq(b.stmts.length(), 1)
