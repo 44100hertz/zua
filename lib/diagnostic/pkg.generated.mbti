@@ -1,0 +1,27 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "zua/lib/diagnostic"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror SyntaxError {
+  SyntaxError(Int32, String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  source : String
+  line : Int32
+  message : String
+}
+pub fn Diagnostic::render(Self) -> String
+
+// Type aliases
+
+// Traits

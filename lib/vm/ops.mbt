@@ -4,11 +4,11 @@ const MAX_TAG_LOOP : Int32 = 200
 
 ///|
 /// Look up a raw metamethod on a Value. Primitive types have NO metatables.
-pub fn get_metamethod(v : Value, name : String) -> Value {
+pub fn get_metamethod(v : Value, name : Bytes) -> Value {
   match v {
     Table(t) =>
       match t.metatable {
-        Some(mt) => mt.raw_get_str(name)
+        Some(mt) => mt.raw_get_bytes(name)
         None => Value::Nil
       }
     _ => Value::Nil
@@ -17,7 +17,7 @@ pub fn get_metamethod(v : Value, name : String) -> Value {
 
 ///|
 /// Look up a binary metamethod on `a`, then `b`.
-fn get_bin_metamethod(a : Value, b : Value, name : String) -> Value {
+fn get_bin_metamethod(a : Value, b : Value, name : Bytes) -> Value {
   match get_metamethod(a, name) {
     Nil => get_metamethod(b, name)
     mm => mm
@@ -71,35 +71,13 @@ fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
 }
 
 ///|
-/// Invoke a unary metamethod with exactly 1 operand synchronously.
-/// Yielding across a metamethod is disallowed via `call_sync`.
-fn VM::call_unary_mm(
-  self : VM,
-  mm : Value,
-  operand : Value,
-) -> Value raise ZuaErr {
-  self.call_sync(mm, [operand], None)
-}
-
-///|
-/// Invoke a binary metamethod with 2 operands synchronously.
-fn VM::call_bin_mm(
-  self : VM,
-  mm : Value,
-  a : Value,
-  b : Value,
-) -> Value raise ZuaErr {
-  self.call_sync(mm, [a, b], None)
-}
-
-///|
 /// Invoke `__close(obj, err)` synchronously (no yielding).
 pub fn VM::call_close_metamethod(
   self : VM,
   obj : Value,
   err : Value,
 ) -> Unit raise ZuaErr {
-  match get_metamethod(obj, "__close") {
+  match get_metamethod(obj, b"__close") {
     Nil => ()
     mm => {
       let _ = self.call_sync(mm, [obj, err], None)
@@ -108,215 +86,144 @@ pub fn VM::call_close_metamethod(
 }
 
 ///|
-/// Perform `a + b` with no string/number coercion.
-pub fn VM::op_add(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(fa + fb)
-    _ =>
-      match get_bin_metamethod(a, b, "__add") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a - b` with no string/number coercion.
-pub fn VM::op_sub(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(fa - fb)
-    _ =>
-      match get_bin_metamethod(a, b, "__sub") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a * b` with no string/number coercion.
-pub fn VM::op_mul(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(fa * fb)
-    _ =>
-      match get_bin_metamethod(a, b, "__mul") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a / b`.
-pub fn VM::op_div(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(fa / fb)
-    _ =>
-      match get_bin_metamethod(a, b, "__div") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a // b` (floor division).
-pub fn VM::op_idiv(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num((fa / fb).floor())
-    _ =>
-      match get_bin_metamethod(a, b, "__idiv") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a % b` (floor modulo).
-pub fn VM::op_mod(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(float_mod(fa, fb))
-    _ =>
-      match get_bin_metamethod(a, b, "__mod") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a ^ b`.
-pub fn VM::op_pow(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) => Value::Num(@math.pow(fa, fb))
-    _ =>
-      match get_bin_metamethod(a, b, "__pow") {
-        Nil =>
-          raise err_str(
-            "attempt to perform arithmetic on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform `a .. b` (NO number-to-string coercion).
-pub fn VM::op_concat(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  match (a, b) {
-    (Str(sa), Str(sb)) => Value::Str(concat_bytes(sa, sb))
-    _ =>
-      match get_bin_metamethod(a, b, "__concat") {
-        Nil =>
-          raise err_str(
-            "attempt to concatenate a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
-  }
-}
-
-///|
-/// Perform 32-bit signed bitwise op with metamethod fallback.
-fn VM::op_bitwise(
+/// Apply a binary metamethod, or report that `a` and `b` do not support `verb`.
+fn VM::binary_metamethod(
   self : VM,
   a : Value,
   b : Value,
-  mm_name : String,
-  f : (Int32, Int32) -> Int32,
+  event : Bytes,
+  verb : String,
 ) -> Value raise ZuaErr {
-  match (a, b) {
-    (Num(fa), Num(fb)) =>
-      Value::Num(f(double_to_int32(fa), double_to_int32(fb)).to_double())
-    _ =>
-      match get_bin_metamethod(a, b, mm_name) {
-        Nil =>
-          raise err_str(
-            "attempt to perform bitwise operation on a " +
-            type_name(a) +
-            " value and a " +
-            type_name(b) +
-            " value",
-          )
-        mm => self.call_bin_mm(mm, a, b)
-      }
+  match get_bin_metamethod(a, b, event) {
+    Nil =>
+      raise err_str(
+        "attempt to \{verb} a \{type_name(a)} value and a \{type_name(b)} value",
+      )
+    mm => self.call_sync(mm, [a, b], None)
   }
 }
 
 ///|
+/// `a + b`, with no string coercion.
+pub fn VM::op_add(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(x + y)
+    _ => self.binary_metamethod(a, b, b"__add", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a - b`
+pub fn VM::op_sub(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(x - y)
+    _ => self.binary_metamethod(a, b, b"__sub", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a * b`
+pub fn VM::op_mul(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(x * y)
+    _ => self.binary_metamethod(a, b, b"__mul", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a / b`
+pub fn VM::op_div(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(x / y)
+    _ => self.binary_metamethod(a, b, b"__div", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a // b` (floor division)
+pub fn VM::op_idiv(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num((x / y).floor())
+    _ => self.binary_metamethod(a, b, b"__idiv", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a % b` (floor modulo)
+pub fn VM::op_mod(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(float_mod(x, y))
+    _ => self.binary_metamethod(a, b, b"__mod", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a ^ b`
+pub fn VM::op_pow(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(@math.pow(x, y))
+    _ => self.binary_metamethod(a, b, b"__pow", "perform arithmetic on")
+  }
+}
+
+///|
+/// `a .. b`, with no number coercion.
+pub fn VM::op_concat(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
+  match (a, b) {
+    (Str(x), Str(y)) => Value::Str(concat_bytes(x, y))
+    _ => self.binary_metamethod(a, b, b"__concat", "concatenate")
+  }
+}
+
+///|
+/// Apply a 32-bit signed operation to two numbers.
+fn int32_op(x : Double, y : Double, f : (Int32, Int32) -> Int32) -> Double {
+  f(double_to_int32(x), double_to_int32(y)).to_double()
+}
+
+///|
+/// `a & b`
 pub fn VM::op_band(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__band", fn(x, y) { x & y })
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(int32_op(x, y, fn(i, j) { i & j }))
+    _ => self.binary_metamethod(a, b, b"__band", "perform bitwise operation on")
+  }
 }
 
 ///|
+/// `a | b`
 pub fn VM::op_bor(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__bor", fn(x, y) { x | y })
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(int32_op(x, y, fn(i, j) { i | j }))
+    _ => self.binary_metamethod(a, b, b"__bor", "perform bitwise operation on")
+  }
 }
 
 ///|
+/// `a ~ b`
 pub fn VM::op_bxor(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__bxor", fn(x, y) { x ^ y })
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(int32_op(x, y, fn(i, j) { i ^ j }))
+    _ => self.binary_metamethod(a, b, b"__bxor", "perform bitwise operation on")
+  }
 }
 
 ///|
+/// `a << b`
 pub fn VM::op_shl(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__shl", fn(x, y) { x << (y & 31) })
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(int32_op(x, y, fn(i, j) { i << (j & 31) }))
+    _ => self.binary_metamethod(a, b, b"__shl", "perform bitwise operation on")
+  }
 }
 
 ///|
+/// `a >> b` (arithmetic shift)
 pub fn VM::op_shr(self : VM, a : Value, b : Value) -> Value raise ZuaErr {
-  self.op_bitwise(a, b, "__shr", fn(x, y) { x >> (y & 31) })
+  match (a, b) {
+    (Num(x), Num(y)) => Value::Num(int32_op(x, y, fn(i, j) { i >> (j & 31) }))
+    _ => self.binary_metamethod(a, b, b"__shr", "perform bitwise operation on")
+  }
 }
 
 ///|
@@ -325,12 +232,12 @@ pub fn VM::op_neg(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
     Num(f) => Value::Num(-f)
     _ =>
-      match get_metamethod(v, "__unm") {
+      match get_metamethod(v, b"__unm") {
         Nil =>
           raise err_str(
             "attempt to perform arithmetic on a " + type_name(v) + " value",
           )
-        mm => self.call_unary_mm(mm, v)
+        mm => self.call_sync(mm, [v], None)
       }
   }
 }
@@ -341,14 +248,14 @@ pub fn VM::op_bnot(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
     Num(f) => Value::Num(double_to_int32(f).lnot().to_double())
     _ =>
-      match get_metamethod(v, "__bnot") {
+      match get_metamethod(v, b"__bnot") {
         Nil =>
           raise err_str(
             "attempt to perform bitwise operation on a " +
             type_name(v) +
             " value",
           )
-        mm => self.call_unary_mm(mm, v)
+        mm => self.call_sync(mm, [v], None)
       }
   }
 }
@@ -359,9 +266,9 @@ pub fn VM::op_len(self : VM, v : Value) -> Value raise ZuaErr {
   match v {
     Str(b) => Value::Num(utf8_scalar_len(b).to_double())
     Table(t) =>
-      match get_metamethod(v, "__len") {
+      match get_metamethod(v, b"__len") {
         Nil => Value::Num(t.raw_span().to_double())
-        mm => self.call_unary_mm(mm, v)
+        mm => self.call_sync(mm, [v], None)
       }
     _ => raise err_str("attempt to get length of a " + type_name(v) + " value")
   }
@@ -382,9 +289,9 @@ pub fn VM::val_eq(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
       if ta.id == tb.id {
         true
       } else {
-        match get_bin_metamethod(a, b, "__eq") {
+        match get_bin_metamethod(a, b, b"__eq") {
           Nil => false
-          mm => is_truthy(self.call_bin_mm(mm, a, b))
+          mm => is_truthy(self.call_sync(mm, [a, b], None))
         }
       }
     _ => false
@@ -398,12 +305,12 @@ pub fn VM::val_lt(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
     (Num(fa), Num(fb)) => fa < fb
     (Str(sa), Str(sb)) => bytes_cmp(sa, sb) < 0
     _ =>
-      match get_bin_metamethod(a, b, "__lt") {
+      match get_bin_metamethod(a, b, b"__lt") {
         Nil =>
           raise err_str(
             "attempt to compare " + type_name(a) + " with " + type_name(b),
           )
-        mm => is_truthy(self.call_bin_mm(mm, a, b))
+        mm => is_truthy(self.call_sync(mm, [a, b], None))
       }
   }
 }
@@ -415,12 +322,12 @@ pub fn VM::val_le(self : VM, a : Value, b : Value) -> Bool raise ZuaErr {
     (Num(fa), Num(fb)) => fa <= fb
     (Str(sa), Str(sb)) => bytes_cmp(sa, sb) <= 0
     _ =>
-      match get_bin_metamethod(a, b, "__le") {
+      match get_bin_metamethod(a, b, b"__le") {
         Nil =>
           raise err_str(
             "attempt to compare " + type_name(a) + " with " + type_name(b),
           )
-        mm => is_truthy(self.call_bin_mm(mm, a, b))
+        mm => is_truthy(self.call_sync(mm, [a, b], None))
       }
   }
 }
@@ -436,7 +343,7 @@ pub fn VM::get_table(self : VM, tbl : Value, key : Value) -> Value raise ZuaErr 
         let v = t.raw_get(key)
         match v {
           Nil =>
-            match get_metamethod(cur, "__index") {
+            match get_metamethod(cur, b"__index") {
               Nil => return Value::Nil
               Table(_) as next_tbl => cur = next_tbl
               mm => return self.call_sync(mm, [cur, key], None)
@@ -467,7 +374,7 @@ pub fn VM::set_table(
         let existing = t.raw_get(key)
         match existing {
           Nil =>
-            match get_metamethod(cur, "__newindex") {
+            match get_metamethod(cur, b"__newindex") {
               Nil => {
                 t.raw_set(key, val)
                 return

@@ -176,7 +176,7 @@ fn Lexer::scan_long(
   self : Lexer,
   eq : Int32,
   strip_leading_newline : Bool,
-) -> String raise @token.LexError {
+) -> String raise @diagnostic.SyntaxError {
   let start_line = self.line
   // Skip opening `[` + `eq` `=` + `[`
   self.pos += eq + 2
@@ -213,11 +213,13 @@ fn Lexer::scan_long(
       self.pos += 1
     }
   }
-  raise @token.LexError(start_line, "unfinished long string or comment")
+  raise @diagnostic.SyntaxError(start_line, "unfinished long string or comment")
 }
 
 ///|
-fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
+fn Lexer::scan_quoted_string(
+  self : Lexer,
+) -> Bytes raise @diagnostic.SyntaxError {
   let start_line = self.line
   let quote = self.advance()
   let buf = @buffer.Buffer()
@@ -227,16 +229,18 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
       let bytes = buf.to_bytes()
       ignore(@utf8.decode(bytes)) catch {
         _ =>
-          raise @token.LexError(start_line, "invalid UTF-8 in string literal")
+          raise @diagnostic.SyntaxError(
+            start_line, "invalid UTF-8 in string literal",
+          )
       }
       return bytes
     }
     if c == '\n' {
-      raise @token.LexError(start_line, "unfinished string")
+      raise @diagnostic.SyntaxError(start_line, "unfinished string")
     }
     if c == '\\' {
       if self.is_eof() {
-        raise @token.LexError(start_line, "unfinished string")
+        raise @diagnostic.SyntaxError(start_line, "unfinished string")
       }
       let esc = self.advance()
       match esc {
@@ -262,23 +266,32 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
           }
         'x' => {
           if self.pos + 2 > self.len {
-            raise @token.LexError(self.line, "hexadecimal digit expected")
+            raise @diagnostic.SyntaxError(
+              self.line,
+              "hexadecimal digit expected",
+            )
           }
           let h1 = match hex_value(self.advance()) {
             Some(v) => v
             None =>
-              raise @token.LexError(self.line, "hexadecimal digit expected")
+              raise @diagnostic.SyntaxError(
+                self.line,
+                "hexadecimal digit expected",
+              )
           }
           let h2 = match hex_value(self.advance()) {
             Some(v) => v
             None =>
-              raise @token.LexError(self.line, "hexadecimal digit expected")
+              raise @diagnostic.SyntaxError(
+                self.line,
+                "hexadecimal digit expected",
+              )
           }
           buf.write_byte(((h1 << 4) | h2).to_byte())
         }
         'u' => {
           if self.is_eof() || self.advance() != '{' {
-            raise @token.LexError(self.line, "missing '{'")
+            raise @diagnostic.SyntaxError(self.line, "missing '{'")
           }
           let mut code = 0
           let mut digits = 0
@@ -296,24 +309,34 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
                 digits += 1
                 code = (code << 4) | v
                 if code > 0x10FFFF {
-                  raise @token.LexError(self.line, "UTF-8 value too large")
+                  raise @diagnostic.SyntaxError(
+                    self.line,
+                    "UTF-8 value too large",
+                  )
                 }
               }
-              None => raise @token.LexError(self.line, "missing '}'")
+              None => raise @diagnostic.SyntaxError(self.line, "missing '}'")
             }
           }
           if !closed {
-            raise @token.LexError(start_line, "unfinished string")
+            raise @diagnostic.SyntaxError(start_line, "unfinished string")
           }
           if digits == 0 {
-            raise @token.LexError(self.line, "hexadecimal digit expected")
+            raise @diagnostic.SyntaxError(
+              self.line,
+              "hexadecimal digit expected",
+            )
           }
           if code >= 0xD800 && code <= 0xDFFF {
-            raise @token.LexError(self.line, "invalid UTF-8 code point")
+            raise @diagnostic.SyntaxError(self.line, "invalid UTF-8 code point")
           }
           match code.to_char() {
             Some(ch) => buf.write_char_utf8(ch)
-            None => raise @token.LexError(self.line, "invalid UTF-8 code point")
+            None =>
+              raise @diagnostic.SyntaxError(
+                self.line,
+                "invalid UTF-8 code point",
+              )
           }
         }
         '0'..<='9' => {
@@ -324,12 +347,12 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
             count += 1
           }
           if val > 255 {
-            raise @token.LexError(self.line, "decimal escape too large")
+            raise @diagnostic.SyntaxError(self.line, "decimal escape too large")
           }
           buf.write_byte(val.to_byte())
         }
         _ =>
-          raise @token.LexError(
+          raise @diagnostic.SyntaxError(
             self.line,
             "invalid escape sequence '\\" + esc.to_string() + "'",
           )
@@ -338,7 +361,7 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
       buf.write_char_utf8(c)
     }
   }
-  raise @token.LexError(start_line, "unfinished string")
+  raise @diagnostic.SyntaxError(start_line, "unfinished string")
 }
 
 ///|
@@ -347,12 +370,12 @@ fn Lexer::scan_quoted_string(self : Lexer) -> Bytes raise @token.LexError {
 fn parse_hex_number(
   raw : String,
   line : Int32,
-) -> @token.TokenKind raise @token.LexError {
+) -> @token.TokenKind raise @diagnostic.SyntaxError {
   let chars = raw.to_array()
   let n = chars.length()
   let mut i = 2 // skip "0x" / "0X"
   if i >= n {
-    raise @token.LexError(line, "malformed number " + raw)
+    raise @diagnostic.SyntaxError(line, "malformed number " + raw)
   }
   // Hex number: 0[xX] (H+ ['.' H*] | '.' H+) ([pP] [+-]? D+)?
   let int_digits : Array[Int32] = []
@@ -379,7 +402,7 @@ fn parse_hex_number(
     }
   }
   if int_digits.length() == 0 && frac_digits.length() == 0 {
-    raise @token.LexError(line, "malformed number " + raw)
+    raise @diagnostic.SyntaxError(line, "malformed number " + raw)
   }
   let mut exp_val = 0
   if i < n && (chars[i] == 'p' || chars[i] == 'P') {
@@ -398,14 +421,14 @@ fn parse_hex_number(
       i += 1
     }
     if i == exp_start {
-      raise @token.LexError(line, "malformed number " + raw)
+      raise @diagnostic.SyntaxError(line, "malformed number " + raw)
     }
     if neg {
       exp_val = -exp_val
     }
   }
   if i != n {
-    raise @token.LexError(line, "malformed number " + raw)
+    raise @diagnostic.SyntaxError(line, "malformed number " + raw)
   }
   Num(hex_digits_to_double(int_digits, frac_digits, exp_val))
 }
@@ -528,7 +551,7 @@ fn hex_digits_to_double(
 fn parse_dec_number(
   raw : String,
   line : Int32,
-) -> @token.TokenKind raise @token.LexError {
+) -> @token.TokenKind raise @diagnostic.SyntaxError {
   let chars = raw.to_array()
   let n = chars.length()
   let mut i = 0
@@ -556,7 +579,7 @@ fn parse_dec_number(
     }
   }
   if int_digits == 0 && frac_digits == 0 {
-    raise @token.LexError(line, "malformed number " + raw)
+    raise @diagnostic.SyntaxError(line, "malformed number " + raw)
   }
   let mut exp_val = 0
   if i < n && (chars[i] == 'e' || chars[i] == 'E') {
@@ -575,14 +598,14 @@ fn parse_dec_number(
       i += 1
     }
     if i == exp_start {
-      raise @token.LexError(line, "malformed number " + raw)
+      raise @diagnostic.SyntaxError(line, "malformed number " + raw)
     }
     if neg {
       exp_val = -exp_val
     }
   }
   if i != n {
-    raise @token.LexError(line, "malformed number " + raw)
+    raise @diagnostic.SyntaxError(line, "malformed number " + raw)
   }
   if first_nz < 0 {
     return Num(0.0)
@@ -602,7 +625,9 @@ fn parse_dec_number(
 }
 
 ///|
-fn Lexer::scan_number(self : Lexer) -> @token.TokenKind raise @token.LexError {
+fn Lexer::scan_number(
+  self : Lexer,
+) -> @token.TokenKind raise @diagnostic.SyntaxError {
   let start = self.pos
   let start_line = self.line
   let is_hex = self.peek() == '0' &&
@@ -639,14 +664,16 @@ fn Lexer::scan_number(self : Lexer) -> @token.TokenKind raise @token.LexError {
 }
 
 ///|
-fn Lexer::scan_operator(self : Lexer) -> @token.TokenKind raise @token.LexError {
+fn Lexer::scan_operator(
+  self : Lexer,
+) -> @token.TokenKind raise @diagnostic.SyntaxError {
   let line = self.line
   let c0 = self.peek()
   let c1 = self.peek_at(1)
   let c2 = self.peek_at(2)
   // ~= is explicitly forbidden in Zua
   if c0 == '~' && c1 == Some('=') {
-    raise @token.LexError(line, "use '!=' instead of '~='")
+    raise @diagnostic.SyntaxError(line, "use '!=' instead of '~='")
   }
   // 3-char operators
   match (c0, c1, c2) {
@@ -780,7 +807,7 @@ fn Lexer::scan_operator(self : Lexer) -> @token.TokenKind raise @token.LexError 
     '.' => Dot
     '@' => At
     _ =>
-      raise @token.LexError(
+      raise @diagnostic.SyntaxError(
         line,
         "unexpected character '" + c0.to_string() + "'",
       )
@@ -789,7 +816,9 @@ fn Lexer::scan_operator(self : Lexer) -> @token.TokenKind raise @token.LexError 
 
 ///|
 /// Lexes Zua source text into a sequence of tokens terminated by `Eof`.
-pub fn lex(source : String) -> Array[@token.Token] raise @token.LexError {
+pub fn lex(
+  source : String,
+) -> Array[@token.Token] raise @diagnostic.SyntaxError {
   let lexer = Lexer::new(source)
   let tokens : Array[@token.Token] = []
   while !lexer.is_eof() {

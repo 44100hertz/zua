@@ -1,28 +1,25 @@
 ///|
-/// Compile Zua source text into bytecode, formatting compile diagnostics as `file:line: reason`.
+/// Compile Zua source text into bytecode, stopping at the first error.
 pub fn compile(
   file : String,
   source : String,
-) -> Result[@bytecode.Proto, String] {
-  try {
-    let tokens = @lexer.lex(source)
-    let block = @parser.parse(tokens)
-    let proto = @compiler.compile(block, file)
-    Ok(proto)
-  } catch {
-    @token.LexError(line, msg) => Err("\{file}:\{line}: \{msg}")
-    @ast.ParseError(line, msg) => Err("\{file}:\{line}: \{msg}")
-    @bytecode.CompileError(line, msg) => Err("\{file}:\{line}: \{msg}")
-    err => Err("\{file}:1: \{err}")
+) -> Result[@bytecode.Proto, @diagnostic.Diagnostic] {
+  let proto = @compiler.compile(@parser.parse(@lexer.lex(source)), file) catch {
+    @diagnostic.SyntaxError(line, message) =>
+      return Err({ source: file, line, message, })
   }
+  Ok(proto)
 }
 
 ///|
 /// Compile Zua source text without executing it.
-pub fn check(file : String, source : String) -> Result[Unit, String] {
+pub fn check(
+  file : String,
+  source : String,
+) -> Result[Unit, @diagnostic.Diagnostic] {
   match compile(file, source) {
     Ok(_) => Ok(())
-    Err(msg) => Err(msg)
+    Err(d) => Err(d)
   }
 }
 
@@ -38,7 +35,7 @@ pub fn make_host(
     compile_source: fn(file, src) raise @vm.ZuaErr {
       match compile(file, src) {
         Ok(proto) => proto
-        Err(msg) => raise @vm.err_str(msg)
+        Err(d) => raise @vm.err_str(d.render())
       }
     },
   }
@@ -51,9 +48,9 @@ pub fn run(
   source : String,
   print_line : (String) -> Unit,
   resolve_module : (String) -> @vm.ModuleTarget,
-) -> Result[@vm.Value, String] {
+) -> Result[@vm.Value, @diagnostic.Diagnostic] {
   match compile(file, source) {
-    Err(msg) => Err(msg)
+    Err(d) => Err(d)
     Ok(proto) => {
       let host = make_host(print_line, resolve_module)
       let vm = @vm.VM::new(host)

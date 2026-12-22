@@ -3,12 +3,35 @@
 priv struct Parser {
   tokens : Array[@token.Token]
   mut pos : Int32
+  /// Current nesting of statements, expressions and patterns.
+  mut depth : Int32
   brace_suffix : Map[Int32, Bool]
 }
 
 ///|
-fn[T] fail(line : Int32, msg : String) -> T raise @ast.ParseError {
-  raise @ast.ParseError::ParseError(line, msg)
+/// Nesting limit, matching Lua's. It bounds native recursion in the parser and
+/// in everything that later walks the tree.
+const MAX_NESTING : Int32 = 200
+
+///|
+/// Parse one nested construct, failing cleanly when nesting is too deep.
+/// Errors abort the whole parse, so `depth` needs no restoring on failure.
+fn[T] Parser::nested(
+  self : Parser,
+  parse : () -> T raise @diagnostic.SyntaxError,
+) -> T raise @diagnostic.SyntaxError {
+  self.depth += 1
+  if self.depth > MAX_NESTING {
+    fail(self.line(), "too many nested syntax levels")
+  }
+  let result = parse()
+  self.depth -= 1
+  result
+}
+
+///|
+fn[T] fail(line : Int32, msg : String) -> T raise @diagnostic.SyntaxError {
+  raise @diagnostic.SyntaxError(line, msg)
 }
 
 ///|
@@ -140,7 +163,7 @@ fn Parser::take(self : Parser, kind : @token.TokenKind) -> Bool {
 fn Parser::need(
   self : Parser,
   kind : @token.TokenKind,
-) -> Unit raise @ast.ParseError {
+) -> Unit raise @diagnostic.SyntaxError {
   if !self.take(kind) {
     let tok = self.peek_token()
     fail(tok.line, "expected \{kind_name(kind)}, got \{kind_name(tok.kind)}")
@@ -148,7 +171,9 @@ fn Parser::need(
 }
 
 ///|
-fn Parser::parse_name(self : Parser) -> @ast.Ident raise @ast.ParseError {
+fn Parser::parse_name(
+  self : Parser,
+) -> @ast.Ident raise @diagnostic.SyntaxError {
   let tok = self.peek_token()
   match tok.kind {
     Name(name) => {
@@ -208,7 +233,9 @@ fn Parser::take_field_key(self : Parser) -> String? {
 }
 
 ///|
-fn Parser::parse_field_name(self : Parser) -> @ast.Ident raise @ast.ParseError {
+fn Parser::parse_field_name(
+  self : Parser,
+) -> @ast.Ident raise @diagnostic.SyntaxError {
   let tok = self.peek_token()
   match field_name(tok.kind) {
     Some(name) => {
@@ -248,7 +275,7 @@ fn bin_op_info(kind : @token.TokenKind) -> (@ast.BinOp, Int32, Bool)? {
 }
 
 ///|
-fn update_op(kind : @token.TokenKind) -> @ast.UpdateOp? {
+fn update_op(kind : @token.TokenKind) -> @ast.BinOp? {
   match kind {
     PlusEq => Some(Add)
     MinusEq => Some(Sub)
@@ -283,7 +310,7 @@ fn is_exit_stmt(stmt : @ast.Stmt) -> Bool {
 }
 
 ///|
-fn expr_to_target(e : @ast.Expr) -> @ast.Target raise @ast.ParseError {
+fn expr_to_target(e : @ast.Expr) -> @ast.Target raise @diagnostic.SyntaxError {
   match e {
     Name(id) => @ast.Target::Name(id)
     Index(base, key, line) => @ast.Target::Index(base, key, line)
@@ -295,7 +322,7 @@ fn expr_to_target(e : @ast.Expr) -> @ast.Target raise @ast.ParseError {
 fn Parser::parse_fields(
   self : Parser,
   stop : @token.TokenKind,
-) -> Array[@ast.Field] raise @ast.ParseError {
+) -> Array[@ast.Field] raise @diagnostic.SyntaxError {
   let items : Array[@ast.Field] = []
   while self.peek() != stop {
     let field_line = self.line()
@@ -337,12 +364,16 @@ fn Parser::parse_fields(
 fn Parser::parse_suffixes(
   self : Parser,
   atom : @ast.Expr,
-) -> @ast.Expr raise @ast.ParseError {
+) -> @ast.Expr raise @diagnostic.SyntaxError {
   let mut expr = atom
   let mut opt_steps : Array[@ast.ChainStep]? = None
   let mut opt_line : Int32 = expr.line()
-  while true {
+  for count = 1; ; count = count + 1 {
     let line = self.line()
+    if count > MAX_NESTING {
+      // Each suffix wraps the previous expression in another tree level.
+      fail(line, "too many nested syntax levels")
+    }
     if self.take(Dot) {
       let field = self.parse_field_name()
       let key = utf8_str_expr(field.name, field.line)
@@ -401,7 +432,7 @@ fn Parser::parse_suffixes(
 fn Parser::parse_target(
   self : Parser,
   is_dest : Bool,
-) -> @ast.Target raise @ast.ParseError {
+) -> @ast.Target raise @diagnostic.SyntaxError {
   let start_line = self.line()
   if self.peek() != LBrace || (is_dest && self.brace_has_suffix(self.pos)) {
     if !is_dest {
@@ -417,7 +448,7 @@ fn Parser::parse_target(
     let field_line = self.line()
     if self.take(DotDotDot) {
       let r = if is_dest {
-        self.parse_target(true)
+        self.nested(() => self.parse_target(true))
       } else {
         @ast.Target::Name(self.parse_name())
       }
@@ -431,11 +462,14 @@ fn Parser::parse_target(
     } else {
       match self.take_field_key() {
         Some(key_name) =>
-          (@ast.PatKey::Named(key_name), self.parse_target(is_dest))
+          (
+            @ast.PatKey::Named(key_name),
+            self.nested(() => self.parse_target(is_dest)),
+          )
         None => {
           let k = @ast.PatKey::Pos(pos_count)
           pos_count += 1
-          (k, self.parse_target(is_dest))
+          (k, self.nested(() => self.parse_target(is_dest)))
         }
       }
     }
@@ -450,7 +484,9 @@ fn Parser::parse_target(
 }
 
 ///|
-fn Parser::parse_fn_lit(self : Parser) -> @ast.FnLit raise @ast.ParseError {
+fn Parser::parse_fn_lit(
+  self : Parser,
+) -> @ast.FnLit raise @diagnostic.SyntaxError {
   let line = self.line()
   self.need(Fn)
   self.need(LParen)
@@ -483,7 +519,9 @@ fn Parser::parse_fn_lit(self : Parser) -> @ast.FnLit raise @ast.ParseError {
 }
 
 ///|
-fn Parser::parse_control(self : Parser) -> @ast.Control raise @ast.ParseError {
+fn Parser::parse_control(
+  self : Parser,
+) -> @ast.Control raise @diagnostic.SyntaxError {
   let start_line = self.line()
   if self.take(If) {
     let branches : Array[@ast.IfBranch] = []
@@ -556,7 +594,9 @@ fn Parser::parse_control(self : Parser) -> @ast.Control raise @ast.ParseError {
 }
 
 ///|
-fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
+fn Parser::parse_primary(
+  self : Parser,
+) -> @ast.Expr raise @diagnostic.SyntaxError {
   let tok = self.peek_token()
   match tok.kind {
     Not => {
@@ -634,15 +674,15 @@ fn Parser::parse_primary(self : Parser) -> @ast.Expr raise @ast.ParseError {
 fn Parser::parse_expr_prec(
   self : Parser,
   min_prec : Int32,
-) -> @ast.Expr raise @ast.ParseError {
-  let mut left = self.parse_primary()
+) -> @ast.Expr raise @diagnostic.SyntaxError {
+  let mut left = self.nested(() => self.parse_primary())
   while true {
     let tok = self.peek_token()
     match bin_op_info(tok.kind) {
       Some((op, prec, right_assoc)) if prec > min_prec => {
         ignore(self.advance())
         let next_min = if right_assoc { prec - 1 } else { prec }
-        let right = self.parse_expr_prec(next_min)
+        let right = self.nested(() => self.parse_expr_prec(next_min))
         left = @ast.Expr::Binary(op, left, right, tok.line)
       }
       _ => break
@@ -652,7 +692,7 @@ fn Parser::parse_expr_prec(
 }
 
 ///|
-fn Parser::parse_expr(self : Parser) -> @ast.Expr raise @ast.ParseError {
+fn Parser::parse_expr(self : Parser) -> @ast.Expr raise @diagnostic.SyntaxError {
   self.parse_expr_prec(0)
 }
 
@@ -663,7 +703,7 @@ fn Parser::parse_expr_stmt(
   self : Parser,
   first_expr : @ast.Expr,
   start_line : Int32,
-) -> @ast.Stmt raise @ast.ParseError {
+) -> @ast.Stmt raise @diagnostic.SyntaxError {
   match first_expr {
     Call(base, fields, call_line) => @ast.Stmt::Call(base, fields, call_line)
     OptChain(base, steps, chain_line) if steps.length() > 0 &&
@@ -727,7 +767,7 @@ fn Parser::brace_has_suffix(self : Parser, start : Int32) -> Bool {
 }
 
 ///|
-fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
+fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @diagnostic.SyntaxError {
   let tok = self.peek_token()
   let start_line = tok.line
   match tok.kind {
@@ -822,11 +862,13 @@ fn Parser::parse_stmt(self : Parser) -> @ast.Stmt raise @ast.ParseError {
 }
 
 ///|
-fn Parser::parse_body(self : Parser) -> @ast.Block raise @ast.ParseError {
+fn Parser::parse_body(
+  self : Parser,
+) -> @ast.Block raise @diagnostic.SyntaxError {
   let line = self.line()
   let stmts : Array[@ast.Stmt] = []
   while !is_body_end(self.peek()) {
-    let stmt = self.parse_stmt()
+    let stmt = self.nested(() => self.parse_stmt())
     stmts.push(stmt)
     if self.peek() == Semi {
       ignore(self.advance())
@@ -840,8 +882,10 @@ fn Parser::parse_body(self : Parser) -> @ast.Block raise @ast.ParseError {
 
 ///|
 /// Parse a Zua token stream into an AST block.
-pub fn parse(tokens : Array[@token.Token]) -> @ast.Block raise @ast.ParseError {
-  let parser = { tokens, pos: 0, brace_suffix: Map([]), }
+pub fn parse(
+  tokens : Array[@token.Token],
+) -> @ast.Block raise @diagnostic.SyntaxError {
+  let parser = { tokens, pos: 0, depth: 0, brace_suffix: Map([]), }
   let chunk = parser.parse_body()
   if parser.peek() != Eof {
     let tok = parser.peek_token()

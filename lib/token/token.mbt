@@ -95,10 +95,3 @@ pub(all) struct Token {
   kind : TokenKind
   line : Int32
 }
-
-///|
-/// Lexer error with 1-based line number.
-#derive(Eq, @debug.Debug)
-pub(all) suberror LexError {
-  LexError(Int32, String)
-}

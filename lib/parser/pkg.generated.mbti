@@ -3,11 +3,12 @@ package "zua/lib/parser"
 
 import {
   "zua/lib/ast",
+  "zua/lib/diagnostic",
   "zua/lib/token",
 }
 
 // Values
-pub fn parse(Array[@token.Token]) -> @ast.Block raise @ast.ParseError
+pub fn parse(Array[@token.Token]) -> @ast.Block raise @diagnostic.SyntaxError
 
 // Errors
 

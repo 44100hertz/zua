@@ -19,16 +19,23 @@ test "mixed raw keys survive nested call, coroutine and protected forwarding" {
 }
 
 ///|
-test "arbitrary leftovers rejected before defaults, including on native paths" {
+test "leftover arguments are ignored, including on native paths" {
   let src =
-    #|local hits = 0
-    #|const bump = fn() hits += 1 => 42 end
-    #|const f = fn(x = bump()) => x end
+    #|const f = fn(x = 42) => x end
     #|const {:floor, :min} = require("std.math")
     #|const {:create, :resume} = require("std.coroutine")
-    #|const bad = fn(r) => not r[0] and r[1] == "unexpected argument false" end
-    #|=> bad(pcall(f, [false]: 1)) and bad(resume(create(f), [false]: 1))
-    #|   and bad(pcall(floor, 5, [false]: 1)) and bad(pcall(min, 5, [false]: 1))
-    #|   and hits == 0
+    #|const good = fn(r, want) => r[0] and r[1] == want end
+    #|=> f(1, 2, 3) == 1 and f(...{1, 2}, other: 3) == 1 and f(other: 3) == 42
+    #|   and good(pcall(f, 7, [false]: 1), 7)
+    #|   and good(resume(create(f), [-1]: 1), 42)
+    #|   and floor(5.5, 6, digits: 2) == 5 and min(5, 3, [false]: 1) == 3
   assert_eq(eval_zua(src), Ok("true"))
+}
+
+///|
+test "binding a parameter by position and by name is still an error" {
+  let src =
+    #|const f = fn(x) => x end
+    #|=> pcall(fn() => f(1, x: 2) end)[1]
+  assert_eq(eval_zua(src), Ok("multiple values for x"))
 }

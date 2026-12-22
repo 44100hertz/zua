@@ -64,7 +64,7 @@ class Zua(ZuaCase):
             const {p1, p2} = pair(a: false)
             const {q1, q2} = pair(a: 4, ...{a: nil}, a: 5)
             print(ok, hits, p1, p2, q1, q2)
-        ''', 'false\t0\tfalse\tfalse\t5\t5')
+        ''', 'true\t1\tfalse\tfalse\t5\t5')
 
     def test_patterns(self):
         self.expect('''

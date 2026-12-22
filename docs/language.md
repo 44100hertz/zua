@@ -1,6 +1,6 @@
 # Zua language reference
 
-Zua is a small embeddable language built around lexical bindings, closures, zero-based sparse tables, and single-valued expressions with destructuring.
+Zua is a small language built around lexical bindings, closures, zero-based sparse tables, and single-valued expressions with destructuring.
 
 ## Absence, values, and tables
 
@@ -164,7 +164,7 @@ The callee evaluates first. Then `f(entries)` binds arguments as if constructed 
 
 1. All raw argument entries participate. Only non-negative safe integer positions and string names can bind fixed parameters.
 2. Positional keys bind fixed parameters by index and string keys bind them by name. Supplying the same parameter both positionally and by name is an error.
-3. All unconsumed entries go into a fresh rest table. Only excess positions shift down by the number of fixed parameters (preserving gaps); all other keys, including booleans and table identities, are unchanged. If the function has no rest parameter, any leftover argument is an error. Extra-argument checks run before defaults are evaluated.
+3. All unconsumed entries go into a fresh rest table. Only excess positions shift down by the number of fixed parameters (preserving gaps); all other keys, including booleans and table identities, are unchanged. If the function has no rest parameter, leftover arguments are ignored. Standard library functions follow the same rule.
 4. Missing parameters evaluate their defaults once, left to right, in the defining scope with earlier parameters already bound. Parameters without defaults receive `nil`.
 5. Inside the body, parameters are mutable locals.
 
@@ -178,6 +178,7 @@ pair(3, y: false)          -- {3, false}
 pair(nil, 4)               -- {nil, 4}
 pair(...{nil}, 4)          -- {4, 4}
 pair([1]: 4)               -- {nil, 4}
+pair(1, 2, 3, z: 4)        -- {1, 2}; leftovers are ignored
 pair(x: 1, ...{x: 2})      -- {2, 2}
 pair(x: 1, x: nil)         -- {nil, nil}
 pair(1, x: 2)              -- error: bound positionally and by name
@@ -241,9 +242,31 @@ end
 const lemonCar = require("car")(lemon: true)
 ```
 
-`require(name)` asks the host to authorize and resolve `name` before consulting the module cache, even on cache hits. The host supplies the module's cache identity, so two names may map to the same module or the same name may mean different things to different callers. Passing a `require` function to another module delegates the defining file's authority.
+`require(name)` asks the host to authorize and resolve `name` before consulting the module cache, even on cache hits. A name resolves the same way for every caller. The host supplies the module's cache identity, so two names may map to the same module.
 
-On a cache miss, the module is marked as loading and invoked with no arguments. Re-entering a loading module raises an error. If loading fails, the loading marker is cleared so later calls may retry. On success, the module's single return value (including `false` or `nil`) is cached and replayed on subsequent calls. Mutable return values are shared.
+On a cache miss, the module is marked as loading and invoked with no arguments. Re-entering a loading module raises an error. If loading fails, the loading marker is cleared so later calls may retry. On success, the module's single return value (including `false` or `nil`) is cached and replayed on subsequent calls.
+
+A returned table is frozen before it is cached, exactly as `const {...}` would freeze it: importers share one immutable snapshot. The standard modules are frozen too. A module can still have private state, but it must live in local variables that its functions capture, not in the exported table:
+
+```lua
+-- counter.zua
+local count = 0
+return {bump: fn() count += 1 => count end}
+```
+
+Because the snapshot is a copy, a function that writes to the original export table changes nothing that importers can see.
+
+### Reloading
+
+`require(name, reload: true)` runs the module again and replaces the cached result, which later `require(name)` calls return. If the new version fails to load, the error propagates and the previous result stays cached, so a running program survives a broken edit.
+
+Reloading does not alter values that were already imported. Code that should pick up new versions calls `require` where it uses the module, which is a cache lookup, instead of keeping the result:
+
+```lua
+const update = fn(dt) => require("game").update(dt) end  -- always the current version
+```
+
+Only the named module runs again; reload its changed dependencies first. A host can also replace a module without the program's help by resolving its name to a new cache identity.
 
 ## Operators
 
@@ -253,6 +276,8 @@ On a cache miss, the module is marked as loading and invoked with no arguments. 
 - Arithmetic, bitwise, concatenation, and length metamethods may return any type. Comparisons coerce metamethod results by truthiness and always return booleans; `!=` evaluates `not (a == b)`.
 - Unary metamethods (`__unm`, `__bnot`, `__len`) receive a single operand.
 - `__call` receives the called object first, followed by the call's arguments under normal parameter binding.
+- `__tostring` receives the value and must return a string. `tostring` and `print` both use it.
+- The remaining operator metamethods are `__add`, `__sub`, `__mul`, `__div`, `__idiv`, `__mod`, `__pow`, `__concat`, `__eq`, `__lt` and `__le`.
 - Primitive types have no shared metatables (strings have no method lookup).
 
 ## Standard library
@@ -290,20 +315,32 @@ end
 
 ### Lexical built-ins
 
-`require(name)`, `error(message)`, `pcall(f, ...args)` (returns `{true, result}` on success or `{false, err}` on error), `type(value)`, `tostring(value)`, and `setmetatable(t, mt)`.
+`require(name, reload)`, `error(message)`, `pcall(f, ...args)` (returns `{true, result}` on success or `{false, err}` on error), `type(value)`, `tostring(value)`, and `setmetatable(t, mt)`.
 
 ### Modules
 
-- `std.io`: `print(...values)` writes positional arguments separated by tabs and a trailing newline.
+- `std.io`: `print(...values)` converts positional arguments as `tostring` does and writes them separated by tabs, with a trailing newline.
 - `std.math`: single-argument `abs`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos`, `tan` (parameter `x`), variadic positional `min` and `max`, and constants `pi`, `huge`, `mininteger` (`-(2^53 - 1)`), and `maxinteger` (`2^53 - 1`).
 - `std.coroutine`:
   - `create(f)` — returns a new coroutine thread.
-  - `resume(thread, ...args)` — first resume forwards `...args` (positional and/or named) to `f`; subsequent resumes accept at most one value (default `nil`). Returns `{true, value}` on yield or return, or `{false, err}` on error.
+  - `resume(thread, ...args)` — first resume forwards `...args` (positional and/or named) to `f`; subsequent resumes use one value (default `nil`). Returns `{true, value}` on yield or return, or `{false, err}` on error.
   - `yield(value)` — yields an optional single value (default `nil`) and returns the single value passed to the next `resume`.
   - `status(thread)` — returns `"suspended"`, `"running"`, `"normal"`, or `"dead"`.
   - `running()` — returns `{thread, is_main}`.
   - `close(thread)` — closes a suspended or dead coroutine and returns `{true}` or `{false, err}`.
   - `wrap(f)` — returns a wrapper function that resumes `f` and returns the yielded/returned value directly (closing and re-raising on error).
+
+## Limits
+
+Exceeding any of these raises an ordinary error rather than crashing. Only the first happens while compiling; `pcall` can catch the others as `"stack overflow"`.
+
+| Limit | Value |
+| --- | --- |
+| Nested syntax (blocks, parentheses, chained suffixes, right-associative operators) | 200 levels |
+| Registers in one coroutine's call stack | 1,000,000 |
+| Nested metamethods, `__close` hooks, `require` and coroutine resumes | 100 |
+
+Tail calls to Zua functions use no stack. A tail call to a native function or `pcall` is an ordinary call.
 
 ## Language development
 

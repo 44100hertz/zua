@@ -143,8 +143,8 @@ fn main {
   if check_only {
     match @engine.check(file, source) {
       Ok(_) => return
-      Err(msg) => {
-        write_stderr_line(msg)
+      Err(error) => {
+        write_stderr_line(error.render())
         @env.exit(1)
       }
     }
@@ -174,8 +174,8 @@ fn main {
         Some(line) => write_stdout_line(line)
         None => ()
       }
-    Err(msg) => {
-      write_stderr_line(msg)
+    Err(error) => {
+      write_stderr_line(error.render())
       @env.exit(1)
     }
   }

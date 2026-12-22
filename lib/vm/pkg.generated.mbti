@@ -3,12 +3,17 @@ package "zua/lib/vm"
 
 import {
   "zua/lib/bytecode",
+  "zua/lib/diagnostic",
 }
 
 // Values
+pub const MAX_NATIVE_DEPTH : Int32 = 100
+
 pub const MAX_SAFE_INT : Int64 = 9007199254740991
 
 pub const MAX_SPREAD_ARGS : Int64 = 1048576
+
+pub const MAX_STACK_SLOTS : Int32 = 1000000
 
 pub const MIN_SAFE_INT : Int64 = -9007199254740991
 
@@ -24,7 +29,7 @@ pub fn err_str(String) -> ZuaErr
 
 pub fn format_value(Value) -> String
 
-pub fn get_metamethod(Value, String) -> Value
+pub fn get_metamethod(Value, Bytes) -> Value
 
 pub fn is_std_module(String) -> Bool
 
@@ -41,13 +46,12 @@ pub(all) suberror ZuaErr {
 
 // Types and methods
 pub(all) struct CallFrame {
-  closure : ZClosure?
+  closure : ZClosure
   mut pc : Int32
   base : Int32
   ret_base : Int32
   is_pcall : Bool
   is_root : Bool
-  tbc_slots : Array[Int32]
   max_top : Int32
 }
 
@@ -103,25 +107,19 @@ pub struct VM {
   main_thread : ZThread
   mut current_thread : ZThread
   mut non_yieldable : Int32
-  mut is_yielding : Bool
-  mut yield_value : Value
-  mut require_fn : Value
-  mut error_fn : Value
-  mut type_fn : Value
-  mut tostring_fn : Value
+  mut native_depth : Int32
+  mut yielding : Value?
+  builtins : Array[Value]
   mut pcall_id : Int64
-  mut pcall_fn : Value
-  mut setmetatable_fn : Value
-  std_libs : Map[String, ZTable]
+  std_libs : Map[String, Value]
   module_cache : Map[String, Value]
   loading : Map[String, Bool]
-  mut last_err_source : String
-  mut last_err_line : Int32
+  mut err_at : (String, Int32)?
 }
 pub fn VM::call_close_metamethod(Self, Value, Value) -> Unit raise ZuaErr
 pub fn VM::call_sync(Self, Value, Array[Value], ZTable?) -> Value raise ZuaErr
 pub fn VM::close_thread(Self, ZThread) -> Value? raise ZuaErr
-pub fn VM::do_require(Self, Value) -> Value raise ZuaErr
+pub fn VM::do_require(Self, Value, reload? : Bool) -> Value raise ZuaErr
 pub fn VM::fresh_id(Self) -> Int64
 pub fn VM::get_table(Self, Value, Value) -> Value raise ZuaErr
 pub fn VM::make_pair(Self, Value, Value) -> Value
@@ -144,8 +142,9 @@ pub fn VM::op_shl(Self, Value, Value) -> Value raise ZuaErr
 pub fn VM::op_shr(Self, Value, Value) -> Value raise ZuaErr
 pub fn VM::op_sub(Self, Value, Value) -> Value raise ZuaErr
 pub fn VM::resume_thread(Self, ZThread, Array[Value], ZTable?) -> Result[Value, Value] raise ZuaErr
-pub fn VM::run_proto(Self, @bytecode.Proto) -> Result[Value, String]
+pub fn VM::run_proto(Self, @bytecode.Proto) -> Result[Value, @diagnostic.Diagnostic]
 pub fn VM::set_table(Self, Value, Value, Value) -> Unit raise ZuaErr
+pub fn VM::tostring(Self, Value) -> Bytes raise ZuaErr
 pub fn VM::val_eq(Self, Value, Value) -> Bool raise ZuaErr
 pub fn VM::val_le(Self, Value, Value) -> Bool raise ZuaErr
 pub fn VM::val_lt(Self, Value, Value) -> Bool raise ZuaErr
@@ -165,7 +164,6 @@ pub(all) struct ZClosure {
   id : Int64
   proto : @bytecode.Proto
   upvals : Array[Upval]
-  require_fn : Value
 }
 
 pub(all) struct ZNativeFn {
@@ -192,11 +190,11 @@ pub(all) struct ZThread {
   stack : Array[Value]
   frames : Array[CallFrame]
   open_upvals : Array[Upval]
+  tbc_slots : Array[Int32]
   mut pending_err : Value?
   mut init_fn : Value?
   mut yield_ret_base : Int32
   mut yield_wrap_pcall : Bool
-  mut yield_is_root : Bool
 }
 pub fn ZThread::ensure_stack(Self, Int32) -> Unit
 pub fn ZThread::new(Int64, Value?) -> Self

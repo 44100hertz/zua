@@ -1,5 +1,7 @@
 ///|
-fn kinds(source : String) -> Array[@token.TokenKind] raise @token.LexError {
+fn kinds(
+  source : String,
+) -> Array[@token.TokenKind] raise @diagnostic.SyntaxError {
   let toks = @lexer.lex(source)
   let out : Array[@token.TokenKind] = []
   for t in toks {
@@ -14,7 +16,7 @@ fn assert_lex_error(
   expected_line : Int32,
   expected_substr : String,
 ) -> Unit raise {
-  let result : Result[Array[@token.Token], @token.LexError] = Ok(
+  let result : Result[Array[@token.Token], @diagnostic.SyntaxError] = Ok(
     @lexer.lex(source),
   ) catch {
     e => Err(e)
@@ -28,7 +30,7 @@ fn assert_lex_error(
         toks.length().to_string() +
         " tokens",
       )
-    Err(@token.LexError(line, msg)) => {
+    Err(@diagnostic.SyntaxError(line, msg)) => {
       assert_eq(line, expected_line)
       if !msg.contains(expected_substr) {
         fail(

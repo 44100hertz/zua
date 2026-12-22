@@ -128,14 +128,13 @@ fn text_position(
 }
 
 ///|
-fn VM::init_std_string(self : VM) -> Unit raise ZuaErr {
-  let tbl = self.new_table()
+fn init_std_string(vm : VM, tbl : ZTable) -> Unit raise ZuaErr {
   fn add(
     name : String,
     params : Array[String],
     f : (VM, Array[Value]) -> Value raise ZuaErr,
   ) -> Unit raise ZuaErr {
-    tbl.raw_set_str(name, NativeFn(self.make_fixed_fn(name, params, f)))
+    tbl.raw_set_str(name, vm.make_fixed_fn(name, params, f))
   }
   add("byteLength", ["s"], (_vm, args) => {
     Num(text_argument(args[0], "byteLength").length().to_double())
@@ -211,22 +210,19 @@ fn VM::init_std_string(self : VM) -> Unit raise ZuaErr {
     add(iter, ["s"], (vm, args) => {
       let s = text_argument(args[0], iter)
       let mut pos = 0
-      NativeFn(
-        vm.make_fixed_fn(iter + " iterator", [], (_vm, _) => {
-          if pos == s.length() {
-            return Nil
-          }
-          let start = pos
-          if by_byte {
-            pos += 1
-            Num(s[start].to_int().to_double())
-          } else {
-            pos = utf8_scalar_end(s, start)
-            Str(s[start:pos].to_owned())
-          }
-        }),
-      )
+      vm.make_fixed_fn(iter + " iterator", [], (_vm, _) => {
+        if pos == s.length() {
+          return Nil
+        }
+        let start = pos
+        if by_byte {
+          pos += 1
+          Num(s[start].to_int().to_double())
+        } else {
+          pos = utf8_scalar_end(s, start)
+          Str(s[start:pos].to_owned())
+        }
+      })
     })
   }
-  self.std_libs["std.string"] = tbl
 }

@@ -1,6 +1,5 @@
 import {
-  "zua/lib/token",
-  "zua/lib/ast",
+  "zua/lib/diagnostic",
   "zua/lib/bytecode",
   "zua/lib/lexer",
   "zua/lib/parser",

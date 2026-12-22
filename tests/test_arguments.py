@@ -35,22 +35,15 @@ class Arguments(ZuaCase):
              'zero\tthree\tstr\tbool\tneg\tfrac\ttab\tfun\tthr\n'
              'bool\tthr\tneg\tfun')
 
-    def test_reject_non_positional_argument_keys(self):
+    def test_leftover_arguments_are_ignored(self):
         self.expect('''
             const {:print} = require("std.io")
             const math = require("std.math")
-            const f = fn(a = 1 / 0) => a end
-            local reason = fn(r) => if r[0] then => "ok" else => tostring(r[1]) end end
-            print(
-                reason(pcall(fn() f([false]: 1) end)),
-                reason(pcall(fn() f([-1]: 1) end)),
-                reason(pcall(fn() f([1.5]: 1) end)),
-                reason(pcall(fn() math.floor(1, [false]: 1) end)),
-                reason(pcall(fn() print([false]: 1) end)),
-            )
-        ''', 'unexpected argument false\tunexpected argument -1\t'
-             'unexpected argument 1.5\tunexpected argument false\t'
-             'unexpected argument false')
+            const f = fn(a = 42) => a end
+            print(f(1, 2), f([false]: 1), f([-1]: 1), f(b: 1),
+                  math.floor(1.5, [false]: 1))
+            print("only", [false]: 1, label: 2)
+        ''', '1\t42\t42\t42\t1\nonly')
 
 
 if __name__ == '__main__':

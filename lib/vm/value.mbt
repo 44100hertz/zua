@@ -123,6 +123,16 @@ pub fn value_to_key(v : Value) -> TableKey? {
 }
 
 ///|
+/// The position a key denotes, or `None` if it is not a non-negative safe integer.
+fn position_key(key : Value) -> Int64? {
+  if key is Num(n) && double_to_safe_int(n) is Some(i) && i >= 0L {
+    Some(i)
+  } else {
+    None
+  }
+}
+
+///|
 /// Reconstruct a Value for a TableKey (reference keys are looked up via `key_vals`).
 fn key_to_value(k : TableKey, key_vals : Map[TableKey, Value]) -> Value {
   match k {
@@ -172,6 +182,15 @@ pub fn ZTable::new(id : Int64) -> ZTable {
 ///|
 /// Raw get bypassing metamethods.
 pub fn ZTable::raw_get(self : ZTable, key : Value) -> Value {
+  // Fast paths for the two overwhelmingly common keys.
+  if key is Num(n) {
+    let i = n.to_int()
+    if i >= 0 && i < self.arr.length() && i.to_double() == n {
+      return self.arr[i]
+    }
+  } else if key is Str(name) {
+    return self.raw_get_bytes(name)
+  }
   match value_to_key(key) {
     None => Value::Nil
     Some(TableKey::Int(k)) =>
@@ -194,8 +213,12 @@ pub fn ZTable::raw_get(self : ZTable, key : Value) -> Value {
 ///|
 /// Raw get by UTF-8 string key bypassing metamethods.
 pub fn ZTable::raw_get_str(self : ZTable, name : String) -> Value {
-  let b = @utf8.encode(name)
-  match self.hash.get(TableKey::Str(b)) {
+  self.raw_get_bytes(@utf8.encode(name))
+}
+
+///|
+fn ZTable::raw_get_bytes(self : ZTable, name : Bytes) -> Value {
+  match self.hash.get(TableKey::Str(name)) {
     Some(v) => v
     None => Value::Nil
   }
@@ -264,6 +287,14 @@ pub fn ZTable::raw_set(
   val : Value,
 ) -> Unit raise ZuaErr {
   self.require_mutable()
+  // Overwriting a dense element with a value cannot change the span.
+  if key is Num(n) && !(val is Nil) {
+    let i = n.to_int()
+    if i >= 0 && i < self.arr.length() && i.to_double() == n {
+      self.arr[i] = val
+      return
+    }
+  }
   let tk = match value_to_key(key) {
     Some(k) => k
     None =>
@@ -387,7 +418,6 @@ pub(all) struct ZClosure {
   id : Int64
   proto : @bytecode.Proto
   upvals : Array[Upval]
-  require_fn : Value
 }
 
 ///|
@@ -412,13 +442,14 @@ pub(all) enum ThreadStatus {
 ///|
 /// Single call frame on a thread's stack.
 pub(all) struct CallFrame {
-  closure : ZClosure?
+  closure : ZClosure
   mut pc : Int32
   base : Int32
   ret_base : Int32
+  /// Called by `pcall`: wrap the result, and catch errors from above.
   is_pcall : Bool
+  /// Bottom frame of a `run_thread` loop. Never also `is_pcall`.
   is_root : Bool
-  tbc_slots : Array[Int32] // absolute stack indices of registered close handles
   max_top : Int32
 }
 
@@ -429,13 +460,15 @@ pub(all) struct ZThread {
   mut status : ThreadStatus
   stack : Array[Value]
   frames : Array[CallFrame]
+  /// Ordered by stack slot.
   open_upvals : Array[Upval]
+  /// Stack slots of pending `const close` handles, in declaration order.
+  tbc_slots : Array[Int32]
   mut pending_err : Value?
   mut init_fn : Value?
   /// Saved yield resumption target when suspended.
   mut yield_ret_base : Int32
   mut yield_wrap_pcall : Bool
-  mut yield_is_root : Bool
 }
 
 ///|
@@ -447,11 +480,11 @@ pub fn ZThread::new(id : Int64, init_fn : Value?) -> ZThread {
     stack: [],
     frames: [],
     open_upvals: [],
+    tbc_slots: [],
     pending_err: None,
     init_fn,
     yield_ret_base: 0,
     yield_wrap_pcall: false,
-    yield_is_root: false,
   }
 }
 

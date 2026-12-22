@@ -32,14 +32,13 @@ pub(all) enum Op {
   LoadNil(Int32, Int32) // dst, count
   LoadBool(Int32, Bool) // dst, value
   LoadConst(Int32, Int32) // dst, const_idx
-  LoadBuiltin(Int32, Int32) // dst, builtin_id (0=require,1=error,2=type,3=tostring,4=pcall,5=setmetatable)
+  LoadBuiltin(Int32, Int32) // dst, builtin_id (a BUILTIN_* constant)
   Move(Int32, Int32) // dst, src
 
   // Upvalues & closures
   GetUpval(Int32, Int32) // dst, upval_idx
   SetUpval(Int32, Int32) // upval_idx, src
   Closure(Int32, Int32) // dst, proto_idx
-  CloseUpvals(Int32) // from_reg
 
   // Scope cleanup (`const close` and generic-for handles)
   MarkClose(Int32) // reg: register close handle (nil/false ignored; non-closable errors)
@@ -101,6 +100,9 @@ pub(all) enum Op {
 
   // Calls & single-value returns
   Call(Int32, Int32, Int32) // func_reg, nargs, ret_reg
+  // A tail call to a closure replaces the current frame. Native functions have no
+  // frame to replace, so they run as ordinary calls that leave their result in
+  // func_reg; the compiler always emits `Return(func_reg)` next to deliver it.
   TailCall(Int32, Int32) // func_reg, nargs
   CallNamed(Int32, Int32, Int32) // func_reg, args_tbl_reg, ret_reg
   TailCallNamed(Int32, Int32) // func_reg, args_tbl_reg
@@ -143,11 +145,4 @@ pub(all) struct Proto {
   consts : Array[ConstVal]
   protos : Array[Proto]
   upvals : Array[UpvalDesc]
-}
-
-///|
-/// Compile-time error with 1-based source line.
-#derive(Eq, @debug.Debug)
-pub(all) suberror CompileError {
-  CompileError(Int32, String)
 }

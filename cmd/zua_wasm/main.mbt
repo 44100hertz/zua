@@ -1,5 +1,6 @@
 ///|
-/// Pure WasmGC/JS/Native target entrypoint demonstrating host-embeddable execution.
+/// Fixed demo program for the WasmGC and JS targets. It takes no input; see
+/// "Embedding" in docs/roadmap.md for the planned entry point.
 fn main {
   let code =
     #|const find = fn(items, limit = 10)
@@ -22,6 +23,6 @@ fn main {
         Some(line) => println(line)
         None => ()
       }
-    Err(msg) => println("error: \{msg}")
+    Err(error) => println("error: \{error.render()}")
   }
 }

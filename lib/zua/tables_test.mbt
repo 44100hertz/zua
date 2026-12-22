@@ -125,7 +125,8 @@ test "standard modules require explicit host authorization" {
       @vm.ModuleTarget::Denied(request)
     })
     match result {
-      Err(e) => assert_true(e.contains("module not authorized: " + name))
+      Err(e) =>
+        assert_true(e.message.contains("module not authorized: " + name))
       Ok(_) => fail(name + " bypassed authorization")
     }
   }

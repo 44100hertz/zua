@@ -16,7 +16,7 @@ fn eval_zua(
     }
   }
   match @zua.run("<test>", source, fn(line) { printed.push(line) }, resolve) {
-    Err(e) => Err(e)
+    Err(e) => Err(e.render())
     Ok(val) => {
       match @zua.format_result(val) {
         Some(line) => printed.push(line)

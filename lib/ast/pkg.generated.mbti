@@ -8,10 +8,6 @@ import {
 // Values
 
 // Errors
-#derive(Eq, @debug.Debug)
-pub(all) suberror ParseError {
-  ParseError(Int32, String)
-}
 
 // Types and methods
 #derive(Eq, @debug.Debug)
@@ -152,7 +148,7 @@ pub(all) struct Pattern {
 pub(all) enum Stmt {
   Decl(DeclKind, Target, Expr, Int32)
   Assign(Target, Expr, Int32)
-  Update(Target, UpdateOp, Expr, Int32)
+  Update(Target, BinOp, Expr, Int32)
   Call(Expr, Array[Field], Int32)
   OptCall(Expr, Array[ChainStep], Int32)
   Control(Control)
@@ -176,22 +172,6 @@ pub(all) enum UnOp {
   BNot
   Not
   Len
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) enum UpdateOp {
-  Add
-  Sub
-  Mul
-  Div
-  IDiv
-  Mod
-  Pow
-  Concat
-  BAnd
-  BOr
-  Shl
-  Shr
 }
 
 // Type aliases

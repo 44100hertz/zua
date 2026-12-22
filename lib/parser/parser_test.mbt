@@ -24,7 +24,7 @@ fn expect_err(tokens : Array[@token.Token]) -> String {
     let _ = @parser.parse(tokens)
     abort("expected ParseError, but parsing succeeded")
   } catch {
-    @ast.ParseError::ParseError(_, msg) => msg
+    @diagnostic.SyntaxError(_, msg) => msg
   }
 }
 
@@ -575,7 +575,7 @@ test "patterns in declarations and destructuring assignments" {
 
 ///|
 test "all update operators and call statements" {
-  let pairs : Array[(@token.TokenKind, @ast.UpdateOp)] = [
+  let pairs : Array[(@token.TokenKind, @ast.BinOp)] = [
     (PlusEq, Add),
     (MinusEq, Sub),
     (StarEq, Mul),

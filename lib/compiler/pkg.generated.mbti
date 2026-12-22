@@ -4,10 +4,11 @@ package "zua/lib/compiler"
 import {
   "zua/lib/ast",
   "zua/lib/bytecode",
+  "zua/lib/diagnostic",
 }
 
 // Values
-pub fn compile(@ast.Block, String) -> @bytecode.Proto raise @bytecode.CompileError
+pub fn compile(@ast.Block, String) -> @bytecode.Proto raise @diagnostic.SyntaxError
 
 // Errors
 

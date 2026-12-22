@@ -19,10 +19,6 @@ pub const BUILTIN_TOSTRING : Int32 = 3
 pub const BUILTIN_TYPE : Int32 = 2
 
 // Errors
-#derive(Eq, @debug.Debug)
-pub(all) suberror CompileError {
-  CompileError(Int32, String)
-}
 
 // Types and methods
 #derive(Eq, @debug.Debug)
@@ -44,7 +40,6 @@ pub(all) enum Op {
   GetUpval(Int32, Int32)
   SetUpval(Int32, Int32)
   Closure(Int32, Int32)
-  CloseUpvals(Int32)
   MarkClose(Int32)
   MarkIterClose(Int32)
   CloseTo(Int32)

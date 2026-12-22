@@ -1,4 +1,5 @@
 import {
+  "zua/lib/diagnostic",
   "zua/lib/token",
   "zua/lib/ast",
   "moonbitlang/core/encoding/utf8",

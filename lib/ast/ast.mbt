@@ -36,24 +36,6 @@ pub(all) enum UnOp {
 }
 
 ///|
-/// Compound assignment operators.
-#derive(Eq, @debug.Debug)
-pub(all) enum UpdateOp {
-  Add
-  Sub
-  Mul
-  Div
-  IDiv
-  Mod
-  Pow
-  Concat
-  BAnd
-  BOr
-  Shl
-  Shr
-}
-
-///|
 /// An identifier with source line.
 #derive(Eq, @debug.Debug)
 pub(all) struct Ident {
@@ -180,7 +162,7 @@ pub(all) enum ChainStep {
 pub(all) enum Stmt {
   Decl(DeclKind, Target, Expr, Int32)
   Assign(Target, Expr, Int32)
-  Update(Target, UpdateOp, Expr, Int32)
+  Update(Target, BinOp, Expr, Int32) // `dest op= expr`
   Call(Expr, Array[Field], Int32)
   OptCall(Expr, Array[ChainStep], Int32)
   Control(Control)
@@ -254,11 +236,4 @@ pub fn Target::line(self : Target) -> Int32 {
     Index(_, _, l) => l
     Pattern(p) => p.line
   }
-}
-
-///|
-/// Parser error with 1-based line number.
-#derive(Eq, @debug.Debug)
-pub(all) suberror ParseError {
-  ParseError(Int32, String)
 }

@@ -80,19 +80,15 @@ priv struct LabelState {
 }
 
 ///|
-/// Deferred destination write for 4-phase assignment (emitted R->L).
-priv enum WriteOp {
-  Local(Int32, Int32) // dst_reg, val_reg
-  Upval(Int32, Int32) // upval_idx, val_reg
-  Index(Int32, Int32, Int32) // base_reg, key_reg, val_reg
-}
-
-///|
-/// Prepared assignment destination target.
+/// A destructuring target after static checks. Declarations and assignments
+/// share one destructuring walk and differ only in their leaves: `Declare`
+/// binds immediately, so later defaults can see it, while the assignment
+/// leaves are written after the whole pattern has been read.
 priv enum PrepTarget {
-  NameSkip
-  NameLocal(Int32)
-  NameUpval(Int32)
+  Skip // `_`
+  Declare(String, Int32, Bool) // name, reg, is_const
+  Local(Int32)
+  Upval(Int32)
   Index(Int32, Int32) // base_reg, key_reg
   Pattern(Array[PrepPatField], PrepTarget?, Int32, Int32) // fields, rest, pos_count, line
 }
@@ -118,6 +114,7 @@ priv struct FnState {
   code : Array[@bytecode.Op]
   lines : Array[Int32]
   consts : Array[@bytecode.ConstVal]
+  const_index : Map[ConstKey, Int32]
   protos : Array[@bytecode.Proto]
   upvals : Array[@bytecode.UpvalDesc]
   upval_infos : Array[UpvalInfo]
@@ -146,6 +143,7 @@ fn FnState::new(
     code: [],
     lines: [],
     consts: [],
+    const_index: Map([]),
     protos: [],
     upvals: [],
     upval_infos: [],
@@ -240,9 +238,15 @@ fn FnState::has_active_close(self : FnState) -> Bool {
 }
 
 ///|
-fn FnState::push_scope(self : FnState, is_repeat_body~ : Bool = false) -> Unit {
+/// Open a lexical scope whose registers start at `base` (default: the next free
+/// register) and return its index.
+fn FnState::push_scope(
+  self : FnState,
+  is_repeat_body~ : Bool = false,
+  base? : Int32,
+) -> Int32 {
   self.scopes.push({
-    base_reg: self.next_reg,
+    base_reg: base.unwrap_or(self.next_reg),
     locals: Map([]),
     has_close: false,
     has_upval: false,
@@ -251,16 +255,7 @@ fn FnState::push_scope(self : FnState, is_repeat_body~ : Bool = false) -> Unit {
     collecting_test_refs: false,
     test_ref_orders: [],
   })
-}
-
-///|
-fn FnState::needs_close_down_to(self : FnState, min_scope_idx : Int32) -> Bool {
-  for i = self.scopes.length() - 1; i >= min_scope_idx; i = i - 1 {
-    if self.scopes[i].has_close || self.scopes[i].has_upval {
-      return true
-    }
-  }
-  false
+  self.scopes.length() - 1
 }
 
 ///|
@@ -299,65 +294,59 @@ fn FnState::check_not_builtin(
   _self : FnState,
   name : String,
   line : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   if builtin_id(name) is Some(_) {
-    raise @bytecode.CompileError(line, "cannot rebind " + name)
+    raise @diagnostic.SyntaxError(line, "cannot rebind " + name)
   }
 }
 
 ///|
-/// Constant pool helpers with exact equality (Num compared by IEEE 754 bits).
-fn const_eq(a : @bytecode.ConstVal, b : @bytecode.ConstVal) -> Bool {
-  match (a, b) {
-    (Nil, Nil) => true
-    (Bool(x), Bool(y)) => x == y
-    (Num(x), Num(y)) => x.reinterpret_as_uint64() == y.reinterpret_as_uint64()
-    (Str(x), Str(y)) => x == y
-    (KeyList(xs), KeyList(ys)) => {
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i = 0; i < xs.length(); i = i + 1 {
-        if xs[i] != ys[i] {
-          return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
+/// Hashable identity for pooled constants. Numbers compare by bit pattern so
+/// that `0.0` and `-0.0` stay distinct.
+#derive(Eq, Hash)
+priv enum ConstKey {
+  Num(UInt64)
+  Str(Bytes)
 }
 
 ///|
-fn FnState::add_const(self : FnState, val : @bytecode.ConstVal) -> Int32 {
-  for i = 0; i < self.consts.length(); i = i + 1 {
-    if const_eq(self.consts[i], val) {
-      return i
+/// Return the pool index for `key`, appending `val` on first use.
+fn FnState::intern_const(
+  self : FnState,
+  key : ConstKey,
+  val : @bytecode.ConstVal,
+) -> Int32 {
+  match self.const_index.get(key) {
+    Some(idx) => idx
+    None => {
+      let idx = self.consts.length()
+      self.consts.push(val)
+      self.const_index[key] = idx
+      idx
     }
   }
-  let idx = self.consts.length()
-  self.consts.push(val)
-  idx
 }
 
 ///|
 fn FnState::const_num(self : FnState, v : Double) -> Int32 {
-  self.add_const(Num(v))
+  self.intern_const(Num(v.reinterpret_as_uint64()), Num(v))
 }
 
 ///|
 fn FnState::const_bytes(self : FnState, b : Bytes) -> Int32 {
-  self.add_const(Str(b))
+  self.intern_const(Str(b), Str(b))
 }
 
 ///|
 fn FnState::const_str(self : FnState, s : String) -> Int32 {
-  self.add_const(Str(@utf8.encode(s)))
+  self.const_bytes(@utf8.encode(s))
 }
 
 ///|
 fn FnState::const_key_list(self : FnState, keys : Array[Bytes]) -> Int32 {
-  self.add_const(KeyList(keys))
+  let idx = self.consts.length()
+  self.consts.push(KeyList(keys))
+  idx
 }
 
 ///|
@@ -411,7 +400,7 @@ fn FnState::resolve_var(
   name : String,
   line : Int32,
   is_write : Bool,
-) -> VarRef raise @bytecode.CompileError {
+) -> VarRef raise @diagnostic.SyntaxError {
   // Check current function's lexical scopes innermost-first.
   for i = self.scopes.length() - 1; i >= 0; i = i - 1 {
     let scope = self.scopes[i]
@@ -421,7 +410,7 @@ fn FnState::resolve_var(
           scope.test_ref_orders.push((lv.decl_order, name))
         }
         if is_write && lv.is_const {
-          raise @bytecode.CompileError(line, "cannot assign to " + name)
+          raise @diagnostic.SyntaxError(line, "cannot assign to " + name)
         }
         return Local(lv.reg)
       }
@@ -432,7 +421,7 @@ fn FnState::resolve_var(
   match self.resolve_upval_in_parent(name) {
     Some((uv_idx, is_const)) => {
       if is_write && is_const {
-        raise @bytecode.CompileError(line, "cannot assign to " + name)
+        raise @diagnostic.SyntaxError(line, "cannot assign to " + name)
       }
       return Upval(uv_idx)
     }
@@ -442,11 +431,11 @@ fn FnState::resolve_var(
   match builtin_id(name) {
     Some(id) => {
       if is_write {
-        raise @bytecode.CompileError(line, "cannot assign to " + name)
+        raise @diagnostic.SyntaxError(line, "cannot assign to " + name)
       }
       Builtin(id)
     }
-    None => raise @bytecode.CompileError(line, "unknown name " + name)
+    None => raise @diagnostic.SyntaxError(line, "unknown name " + name)
   }
 }
 
@@ -509,49 +498,48 @@ fn FnState::emit_binop(
 }
 
 ///|
-fn FnState::emit_update_op(
+/// Enter a loop or `do` block that `break` / `continue` can target.
+fn FnState::push_label(
   self : FnState,
-  op : @ast.UpdateOp,
-  dst : Int32,
-  l : Int32,
-  r : Int32,
-) -> Unit {
-  let _ = self.emit(
-    match op {
-      Add => Add(dst, l, r)
-      Sub => Sub(dst, l, r)
-      Mul => Mul(dst, l, r)
-      Div => Div(dst, l, r)
-      IDiv => IDiv(dst, l, r)
-      Mod => Mod(dst, l, r)
-      Pow => Pow(dst, l, r)
-      Concat => Concat(dst, l, r)
-      BAnd => BAnd(dst, l, r)
-      BOr => BOr(dst, l, r)
-      Shl => Shl(dst, l, r)
-      Shr => Shr(dst, l, r)
-    },
-  )
+  name : String?,
+  line : Int32,
+  sink : Sink,
+  break_scope_idx~ : Int32,
+  continue_scope_idx~ : Int32,
+  is_do~ : Bool = false,
+  is_repeat~ : Bool = false,
+) -> LabelState raise @diagnostic.SyntaxError {
+  if name is Some(n) && self.labels.iter().any(fn(l) { l.name == name }) {
+    raise @diagnostic.SyntaxError(line, "duplicate label " + n)
+  }
+  let label : LabelState = {
+    name,
+    is_do,
+    is_repeat,
+    sink,
+    break_scope_idx,
+    continue_scope_idx,
+    break_jumps: [],
+    continue_jumps: [],
+    repeat_continues: [],
+  }
+  self.labels.push(label)
+  label
 }
 
 ///|
-fn FnState::check_no_dup_label(
-  self : FnState,
-  label_opt : String?,
-  line : Int32,
-) -> Unit raise @bytecode.CompileError {
-  match label_opt {
-    Some(name) =>
-      for outer in self.labels {
-        match outer.name {
-          Some(oname) =>
-            if oname == name {
-              raise @bytecode.CompileError(line, "duplicate label " + name)
-            }
-          None => ()
-        }
-      }
-    None => ()
+/// Leave the innermost label; its breaks land here.
+fn FnState::pop_label(self : FnState) -> Unit {
+  if self.labels.pop() is Some(label) {
+    self.patch_here(label.break_jumps)
+  }
+}
+
+///|
+/// Point pending jumps at the next instruction.
+fn FnState::patch_here(self : FnState, jumps : Array[Int32]) -> Unit {
+  for pc in jumps {
+    self.patch_jump(pc, self.cur_pc())
   }
 }
 
@@ -561,7 +549,7 @@ fn FnState::build_table(
   self : FnState,
   fields : Array[@ast.Field],
   dst : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   let _ = self.emit(NewTable(dst))
   let cursor = self.alloc_reg()
   let zero_idx = self.const_num(0.0)
@@ -611,17 +599,17 @@ fn FnState::build_table(
 fn FnState::compile_fn(
   self : FnState,
   fn_lit : @ast.FnLit,
-) -> Int32 raise @bytecode.CompileError {
+) -> Int32 raise @diagnostic.SyntaxError {
   let param_names : Array[Bytes] = []
   let seen : Map[String, Bool] = Map([])
   for p in fn_lit.params {
     let name = p.name.name
     if name == "_" {
-      raise @bytecode.CompileError(p.name.line, "expected a binding name")
+      raise @diagnostic.SyntaxError(p.name.line, "expected a binding name")
     }
     self.check_not_builtin(name, p.name.line)
     if seen.contains(name) {
-      raise @bytecode.CompileError(p.name.line, "duplicate binding " + name)
+      raise @diagnostic.SyntaxError(p.name.line, "duplicate binding " + name)
     }
     seen[name] = true
     param_names.push(@utf8.encode(name))
@@ -629,11 +617,11 @@ fn FnState::compile_fn(
   let has_rest = match fn_lit.rest {
     Some(r) => {
       if r.name == "_" {
-        raise @bytecode.CompileError(r.line, "expected a binding name")
+        raise @diagnostic.SyntaxError(r.line, "expected a binding name")
       }
       self.check_not_builtin(r.name, r.line)
       if seen.contains(r.name) {
-        raise @bytecode.CompileError(r.line, "duplicate binding " + r.name)
+        raise @diagnostic.SyntaxError(r.line, "duplicate binding " + r.name)
       }
       seen[r.name] = true
       true
@@ -647,7 +635,7 @@ fn FnState::compile_fn(
     has_rest,
     Some(self),
   )
-  child.push_scope()
+  let _ = child.push_scope()
   // Reserve fixed param slots 0..params.length()-1 and optional rest slot.
   let nparams = fn_lit.params.length()
   let _ = child.alloc_regs(nparams + (if has_rest { 1 } else { 0 }))
@@ -686,71 +674,38 @@ fn FnState::emit_call_on_reg(
   fields : Array[@ast.Field],
   line : Int32,
   sink : Sink,
-  is_tail : Bool,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
-  let mut has_named = false
-  for f in fields {
-    match f {
-      Named(_, _, _) | Computed(_, _, _) | Spread(_, _) => {
-        has_named = true
-        break
+  let ret_reg = if sink is Single(dst) { dst } else { func_reg }
+  // Pending `const close` handles must outlive the call, so it cannot be a tail call.
+  let is_tail = sink is Return && !self.has_active_close()
+  let op : @bytecode.Op = if fields.iter().all(fn(f) { f is Positional(_, _) }) {
+    // Arguments occupy contiguous slots func_reg+1..
+    let nargs = fields.length()
+    let first = self.alloc_regs(nargs)
+    for i, field in fields {
+      if field is Positional(arg, _) {
+        self.compile_expr_into(arg, first + i)
       }
-      Positional(_, _) => ()
     }
-  }
-  let do_tail = is_tail && !self.has_active_close()
-  if has_named {
+    if is_tail {
+      TailCall(func_reg, nargs)
+    } else {
+      Call(func_reg, nargs, ret_reg)
+    }
+  } else {
     let args_reg = self.alloc_reg()
     self.build_table(fields, args_reg)
-    self.line = line
-    if do_tail {
-      let _ = self.emit(TailCallNamed(func_reg, args_reg))
+    if is_tail {
+      TailCallNamed(func_reg, args_reg)
     } else {
-      match sink {
-        Return => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg))
-          let _ = self.emit(Return(func_reg))
-        }
-        Single(dst) => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, dst))
-        }
-        Discard => {
-          let _ = self.emit(CallNamed(func_reg, args_reg, func_reg))
-        }
-      }
-    }
-    self.free_to(func_reg + 1)
-    return
-  }
-  // Pure positional call: arguments occupy contiguous slots func_reg+1..
-  let nargs = fields.length()
-  if nargs > 0 {
-    let _ = self.alloc_regs(nargs)
-    for i = 0; i < nargs; i = i + 1 {
-      let arg_expr = match fields[i] {
-        Positional(e, _) => e
-        _ => abort("unreachable: checked !has_named")
-      }
-      self.compile_expr_into(arg_expr, func_reg + 1 + i)
+      CallNamed(func_reg, args_reg, ret_reg)
     }
   }
   self.line = line
-  if do_tail {
-    let _ = self.emit(TailCall(func_reg, nargs))
-  } else {
-    match sink {
-      Return => {
-        let _ = self.emit(Call(func_reg, nargs, func_reg))
-        let _ = self.emit(Return(func_reg))
-      }
-      Single(dst) => {
-        let _ = self.emit(Call(func_reg, nargs, dst))
-      }
-      Discard => {
-        let _ = self.emit(Call(func_reg, nargs, func_reg))
-      }
-    }
+  let _ = self.emit(op)
+  if sink is Return {
+    let _ = self.emit(Return(func_reg))
   }
   self.free_to(func_reg + 1)
 }
@@ -763,12 +718,11 @@ fn FnState::compile_call(
   fields : Array[@ast.Field],
   line : Int32,
   sink : Sink,
-  is_tail : Bool,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   let func_reg = self.alloc_reg()
   self.compile_expr_into(callee, func_reg)
-  self.emit_call_on_reg(func_reg, fields, line, sink, is_tail)
+  self.emit_call_on_reg(func_reg, fields, line, sink)
   self.free_to(func_reg)
 }
 
@@ -780,8 +734,7 @@ fn FnState::compile_opt_chain(
   steps : Array[@ast.ChainStep],
   line : Int32,
   sink : Sink,
-  is_tail : Bool,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   let cur_reg = self.alloc_reg()
   self.compile_expr_into(base, cur_reg)
@@ -807,36 +760,24 @@ fn FnState::compile_opt_chain(
         self.free_to(cur_reg + 1)
       }
       Call(fields, step_line) =>
-        if is_last && sink == Return {
-          self.emit_call_on_reg(cur_reg, fields, step_line, Return, is_tail)
-        } else if is_last && sink == Discard {
-          self.emit_call_on_reg(cur_reg, fields, step_line, Discard, false)
-        } else {
-          self.emit_call_on_reg(
-            cur_reg,
-            fields,
-            step_line,
-            Single(cur_reg),
-            false,
-          )
-        }
+        self.emit_call_on_reg(
+          cur_reg,
+          fields,
+          step_line,
+          if is_last && !(sink is Single(_)) {
+            sink
+          } else {
+            Single(cur_reg)
+          },
+        )
     }
   }
-  let last_was_return_call = sink == Return &&
-    n > 0 &&
-    (match steps[n - 1] {
-      Call(_, _) => true
-      _ => false
-    })
   match sink {
     Return => {
-      if !last_was_return_call {
+      if !(steps.last() is Some(Call(_, _))) {
         let _ = self.emit(Return(cur_reg))
       }
-      let nil_pc = self.cur_pc()
-      for j in short_jumps {
-        self.patch_jump(j, nil_pc)
-      }
+      self.patch_here(short_jumps)
       let _ = self.emit(ReturnNil)
     }
     Single(dst) => {
@@ -844,30 +785,70 @@ fn FnState::compile_opt_chain(
         let _ = self.emit(Move(dst, cur_reg))
       }
       let done_jmp = self.emit_jump(fn(pc) { Jump(pc) })
-      let nil_pc = self.cur_pc()
-      for j in short_jumps {
-        self.patch_jump(j, nil_pc)
-      }
+      self.patch_here(short_jumps)
       let _ = self.emit(LoadNil(dst, 1))
       self.patch_jump(done_jmp, self.cur_pc())
     }
-    Discard => {
-      let end_pc = self.cur_pc()
-      for j in short_jumps {
-        self.patch_jump(j, end_pc)
-      }
-    }
+    Discard => self.patch_here(short_jumps)
   }
   self.free_to(cur_reg)
 }
 
 ///|
-/// Compile an expression producing a single scalar value in `dst`.
+/// The register of a plain local, for reading it in place without a `Move`.
+fn FnState::local_reg(
+  self : FnState,
+  expr : @ast.Expr,
+) -> Int32? raise @diagnostic.SyntaxError {
+  if expr is Name(id) && self.resolve_var(id.name, id.line, false) is Local(reg) {
+    Some(reg)
+  } else {
+    None
+  }
+}
+
+///|
+/// Evaluate the last operand of an instruction, allocating only if needed.
+/// Earlier operands must use `first_operand`: a later one might assign to them.
+fn FnState::last_operand(
+  self : FnState,
+  expr : @ast.Expr,
+) -> Int32 raise @diagnostic.SyntaxError {
+  match self.local_reg(expr) {
+    Some(reg) => reg
+    None => {
+      let reg = self.alloc_reg()
+      self.compile_expr_into(expr, reg)
+      reg
+    }
+  }
+}
+
+///|
+/// Evaluate an operand that is followed by `next`. A local can be read in place
+/// only when evaluating `next` cannot change it; otherwise copy it to `dst`.
+fn FnState::first_operand(
+  self : FnState,
+  expr : @ast.Expr,
+  next : @ast.Expr,
+  dst : Int32,
+) -> Int32 raise @diagnostic.SyntaxError {
+  if next is (Name(_) | Num(_, _) | Str(_, _) | Bool(_, _) | Nil(_)) &&
+    self.local_reg(expr) is Some(reg) {
+    return reg
+  }
+  self.compile_expr_into(expr, dst)
+  dst
+}
+
+///|
+/// Compile an expression producing a single scalar value in `dst`. Nothing may
+/// read `dst` until this returns, so it also serves as scratch space.
 fn FnState::compile_expr_into(
   self : FnState,
   expr : @ast.Expr,
   dst : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = expr.line()
   match expr {
     Nil(_) => {
@@ -899,18 +880,17 @@ fn FnState::compile_expr_into(
       let _ = self.emit(Snapshot(dst))
     }
     Index(base, key, line) => {
-      let base_reg = self.alloc_reg()
-      self.compile_expr_into(base, base_reg)
-      let key_reg = self.alloc_reg()
-      self.compile_expr_into(key, key_reg)
+      let temp_base = self.next_reg
+      let base_reg = self.first_operand(base, key, dst)
+      let key_reg = self.last_operand(key)
       self.line = line
       let _ = self.emit(GetTable(dst, base_reg, key_reg))
-      self.free_to(base_reg)
+      self.free_to(temp_base)
     }
     OptChain(base, steps, line) =>
-      self.compile_opt_chain(base, steps, line, Single(dst), false)
+      self.compile_opt_chain(base, steps, line, Single(dst))
     Call(callee, fields, line) =>
-      self.compile_call(callee, fields, line, Single(dst), false)
+      self.compile_call(callee, fields, line, Single(dst))
     Unary(op, inner, line) => {
       self.compile_expr_into(inner, dst)
       self.line = line
@@ -923,26 +903,44 @@ fn FnState::compile_expr_into(
         },
       )
     }
-    Binary(And, left, right, _) => {
-      self.compile_expr_into(left, dst)
-      let end_jmp = self.emit_jump(fn(pc) { JumpIfFalse(dst, pc) })
-      self.compile_expr_into(right, dst)
-      self.patch_jump(end_jmp, self.cur_pc())
-    }
-    Binary(Or, left, right, _) => {
-      self.compile_expr_into(left, dst)
-      let end_jmp = self.emit_jump(fn(pc) { JumpIfTrue(dst, pc) })
-      self.compile_expr_into(right, dst)
-      self.patch_jump(end_jmp, self.cur_pc())
-    }
-    Binary(op, left, right, line) => {
-      let l = self.alloc_reg()
-      self.compile_expr_into(left, l)
-      let r = self.alloc_reg()
-      self.compile_expr_into(right, r)
-      self.line = line
-      self.emit_binop(op, dst, l, r)
-      self.free_to(l)
+    Binary(_, _, _, _) => {
+      // Walk the left spine with a loop, so `a + b + c + ...` needs neither
+      // native recursion nor one register per term.
+      let spine : Array[(@ast.BinOp, @ast.Expr, Int32)] = []
+      let mut left = expr
+      while left is Binary(op, l, r, line) {
+        spine.push((op, r, line))
+        left = l
+      }
+      let mut acc = dst
+      match spine.last() {
+        Some((op, right, _)) if !(op is (And | Or)) =>
+          acc = self.first_operand(left, right, dst)
+        _ => self.compile_expr_into(left, dst)
+      }
+      while spine.pop() is Some((op, right, line)) {
+        match op {
+          And | Or => {
+            let end_jmp = self.emit_jump(fn(pc) {
+              if op is And {
+                JumpIfFalse(dst, pc)
+              } else {
+                JumpIfTrue(dst, pc)
+              }
+            })
+            self.compile_expr_into(right, dst)
+            self.patch_jump(end_jmp, self.cur_pc())
+          }
+          _ => {
+            let temp_base = self.next_reg
+            let r = self.last_operand(right)
+            self.line = line
+            self.emit_binop(op, dst, acc, r)
+            self.free_to(temp_base)
+          }
+        }
+        acc = dst
+      }
     }
     Control(ctrl) => self.compile_control(ctrl, Single(dst))
   }
@@ -953,13 +951,13 @@ fn FnState::compile_expr_into(
 fn FnState::compile_expr_discard(
   self : FnState,
   expr : @ast.Expr,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = expr.line()
   match expr {
     Call(callee, fields, line) =>
-      self.compile_call(callee, fields, line, Discard, false)
+      self.compile_call(callee, fields, line, Discard)
     OptChain(base, steps, line) =>
-      self.compile_opt_chain(base, steps, line, Discard, false)
+      self.compile_opt_chain(base, steps, line, Discard)
     Control(ctrl) => self.compile_control(ctrl, Discard)
     Paren(inner, _) => self.compile_expr_discard(inner)
     Nil(_) | Bool(_, _) | Num(_, _) | Str(_, _) | Fn(_) => ()
@@ -977,7 +975,7 @@ fn FnState::emit_send(
   self : FnState,
   sink : Sink,
   expr_opt : @ast.Expr?,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   match sink {
     Return =>
       match expr_opt {
@@ -987,9 +985,9 @@ fn FnState::emit_send(
         Some(Paren(inner, _)) => self.emit_send(Return, Some(inner))
         Some(Control(ctrl)) => self.compile_control(ctrl, Return)
         Some(Call(callee, fields, line)) =>
-          self.compile_call(callee, fields, line, Return, true)
+          self.compile_call(callee, fields, line, Return)
         Some(OptChain(base, steps, line)) =>
-          self.compile_opt_chain(base, steps, line, Return, true)
+          self.compile_opt_chain(base, steps, line, Return)
         Some(e) => {
           let r = self.alloc_reg()
           self.compile_expr_into(e, r)
@@ -1027,107 +1025,53 @@ fn FnState::emit_empty_result(self : FnState, sink : Sink) -> Unit {
 }
 
 ///|
-/// Validate a declaration/for binding target for duplicates and builtins,
-/// returning the list of non-wildcard binding names in L->R order.
-fn FnState::collect_decl_names(
+/// Check a declaration target and reserve one register per bound name, so the
+/// names outlive the temporaries used to read the pattern.
+fn FnState::prepare_decl(
   self : FnState,
   target : @ast.Target,
+  is_const : Bool,
   seen : Map[String, Bool],
-  out : Array[String],
-) -> Unit raise @bytecode.CompileError {
+) -> PrepTarget raise @diagnostic.SyntaxError {
   match target {
-    Name(id) =>
-      if id.name != "_" {
-        self.check_not_builtin(id.name, id.line)
-        if seen.contains(id.name) {
-          raise @bytecode.CompileError(id.line, "duplicate binding " + id.name)
-        }
-        seen[id.name] = true
-        out.push(id.name)
+    Name({ name: "_", .. }) => Skip
+    Name(id) => {
+      self.check_not_builtin(id.name, id.line)
+      if seen.contains(id.name) {
+        raise @diagnostic.SyntaxError(id.line, "duplicate binding " + id.name)
       }
-    Index(_, _, line) =>
-      raise @bytecode.CompileError(line, "invalid binding target")
-    Pattern(pat) => {
-      for f in pat.fields {
-        self.collect_decl_names(f.target, seen, out)
-      }
-      match pat.rest {
-        Some(r) => self.collect_decl_names(r, seen, out)
-        None => ()
-      }
+      seen[id.name] = true
+      Declare(id.name, self.alloc_reg(), is_const)
     }
+    Index(_, _, line) =>
+      raise @diagnostic.SyntaxError(line, "invalid binding target")
+    Pattern(pat) =>
+      prepare_pattern(pat, fn(t) raise @diagnostic.SyntaxError {
+        self.prepare_decl(t, is_const, seen)
+      })
   }
 }
 
 ///|
-/// Destructure `val_reg` against a declaration/for target, binding into pre-allocated regs.
-fn FnState::destructure_decl(
-  self : FnState,
-  target : @ast.Target,
-  val_reg : Int32,
-  is_const : Bool,
-  reg_pool : Array[Int32],
-  cursor : Ref[Int32],
-) -> Unit raise @bytecode.CompileError {
-  match target {
-    Name(id) =>
-      if id.name != "_" {
-        let r = reg_pool[cursor.val]
-        cursor.val = cursor.val + 1
-        if val_reg != r {
-          let _ = self.emit(Move(r, val_reg))
-        }
-        self.declare_local(id.name, r, is_const)
-      }
-    Index(_, _, line) =>
-      raise @bytecode.CompileError(line, "invalid binding target")
-    Pattern(pat) => {
-      self.line = pat.line
-      let _ = self.emit(CheckPattern(val_reg))
-      let consumed : Array[Bytes] = []
-      for f in pat.fields {
-        self.line = f.line
-        let k_idx = match f.key {
-          Pos(idx) => self.const_num(idx.to_double())
-          Named(name) => {
-            let b = @utf8.encode(name)
-            consumed.push(b)
-            self.const_bytes(b)
-          }
-        }
-        let f_reg = self.alloc_reg()
-        let key_reg = self.alloc_reg()
-        let _ = self.emit(LoadConst(key_reg, k_idx))
-        let _ = self.emit(GetTable(f_reg, val_reg, key_reg))
-        self.free_to(key_reg)
-        match f.default {
-          Some(def_expr) => {
-            let skip = self.emit_jump(fn(pc) { JumpIfNotNil(f_reg, pc) })
-            self.compile_expr_into(def_expr, f_reg)
-            self.patch_jump(skip, self.cur_pc())
-          }
-          None => ()
-        }
-        self.destructure_decl(f.target, f_reg, is_const, reg_pool, cursor)
-        self.free_to(f_reg)
-      }
-      match pat.rest {
-        Some(rest_target) => {
-          self.line = pat.line
-          let rest_reg = self.alloc_reg()
-          let consumed_idx = self.const_key_list(consumed)
-          let _ = self.emit(
-            TableRest(rest_reg, val_reg, pat.pos_count, consumed_idx),
-          )
-          self.destructure_decl(
-            rest_target, rest_reg, is_const, reg_pool, cursor,
-          )
-          self.free_to(rest_reg)
-        }
-        None => ()
-      }
-    }
+/// Prepare every target of a pattern in source order.
+fn prepare_pattern(
+  pat : @ast.Pattern,
+  prepare : (@ast.Target) -> PrepTarget raise @diagnostic.SyntaxError,
+) -> PrepTarget raise @diagnostic.SyntaxError {
+  let fields : Array[PrepPatField] = []
+  for f in pat.fields {
+    fields.push({
+      key: f.key,
+      target: prepare(f.target),
+      default: f.default,
+      line: f.line,
+    })
   }
+  let rest = match pat.rest {
+    Some(r) => Some(prepare(r))
+    None => None
+  }
+  Pattern(fields, rest, pat.pos_count, pat.line)
 }
 
 ///|
@@ -1138,23 +1082,25 @@ fn FnState::compile_decl(
   target : @ast.Target,
   value : @ast.Expr,
   line : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   match kind {
     ConstRec => {
       let id = match target {
         Name(id) => id
         _ =>
-          raise @bytecode.CompileError(line, "const rec requires a single name")
+          raise @diagnostic.SyntaxError(
+            line, "const rec requires a single name",
+          )
       }
       if id.name == "_" {
-        raise @bytecode.CompileError(id.line, "expected a binding name")
+        raise @diagnostic.SyntaxError(id.line, "expected a binding name")
       }
       self.check_not_builtin(id.name, id.line)
       let fn_lit = match value {
         Fn(f) => f
         _ =>
-          raise @bytecode.CompileError(
+          raise @diagnostic.SyntaxError(
             line, "const rec requires a function literal",
           )
       }
@@ -1169,7 +1115,7 @@ fn FnState::compile_decl(
       let id = match target {
         Name(id) => id
         _ =>
-          raise @bytecode.CompileError(
+          raise @diagnostic.SyntaxError(
             line, "const close requires a single name",
           )
       }
@@ -1187,35 +1133,25 @@ fn FnState::compile_decl(
     }
     Local | Const => {
       let is_const = kind == Const
-      let seen : Map[String, Bool] = Map([])
-      let names : Array[String] = []
-      self.collect_decl_names(target, seen, names)
-      // Fast path: single plain name target.
       match target {
         Name(id) => {
           if id.name == "_" {
             self.compile_expr_discard(value)
             return
           }
+          self.check_not_builtin(id.name, id.line)
           let r = self.alloc_reg()
           self.compile_expr_into(value, r)
           self.declare_local(id.name, r, is_const)
-          return
         }
-        _ => ()
+        _ => {
+          let prepped = self.prepare_decl(target, is_const, Map([]))
+          let src_reg = self.alloc_reg()
+          self.compile_expr_into(value, src_reg)
+          self.destructure(prepped, src_reg, [])
+          self.free_to(src_reg)
+        }
       }
-      // Pre-allocate surviving local registers before temporaries.
-      let reg_pool : Array[Int32] = []
-      let local_base = self.alloc_regs(names.length())
-      for i = 0; i < names.length(); i = i + 1 {
-        reg_pool.push(local_base + i)
-      }
-      let temp_base = self.next_reg
-      let src_reg = self.alloc_reg()
-      self.compile_expr_into(value, src_reg)
-      let cursor = Ref(0)
-      self.destructure_decl(target, src_reg, is_const, reg_pool, cursor)
-      self.free_to(temp_base)
     }
   }
 }
@@ -1241,22 +1177,22 @@ fn FnState::prepare_target(
   self : FnState,
   target : @ast.Target,
   seen : Map[String, Bool],
-) -> PrepTarget raise @bytecode.CompileError {
+) -> PrepTarget raise @diagnostic.SyntaxError {
   match target {
     Name(id) => {
       if id.name == "_" {
-        return NameSkip
+        return Skip
       }
       if seen.contains("n:" + id.name) {
-        raise @bytecode.CompileError(
+        raise @diagnostic.SyntaxError(
           id.line,
           "duplicate destination " + id.name,
         )
       }
       seen["n:" + id.name] = true
       match self.resolve_var(id.name, id.line, true) {
-        Local(reg) => NameLocal(reg)
-        Upval(idx) => NameUpval(idx)
+        Local(reg) => Local(reg)
+        Upval(idx) => Upval(idx)
         Builtin(_) => abort("unreachable: builtin write rejected")
       }
     }
@@ -1267,7 +1203,7 @@ fn FnState::prepare_target(
             Some(ktag) => {
               let dkey = "i:" + base_id.name + ":" + ktag
               if seen.contains(dkey) {
-                raise @bytecode.CompileError(
+                raise @diagnostic.SyntaxError(
                   line,
                   "duplicate destination " + base_id.name,
                 )
@@ -1284,40 +1220,30 @@ fn FnState::prepare_target(
       self.compile_expr_into(key, key_reg)
       Index(base_reg, key_reg)
     }
-    Pattern(pat) => {
-      let prep_fields : Array[PrepPatField] = []
-      for f in pat.fields {
-        let pt = self.prepare_target(f.target, seen)
-        prep_fields.push({
-          key: f.key,
-          target: pt,
-          default: f.default,
-          line: f.line,
-        })
-      }
-      let prep_rest = match pat.rest {
-        Some(r) => Some(self.prepare_target(r, seen))
-        None => None
-      }
-      Pattern(prep_fields, prep_rest, pat.pos_count, pat.line)
-    }
+    Pattern(pat) =>
+      prepare_pattern(pat, fn(t) raise @diagnostic.SyntaxError {
+        self.prepare_target(t, seen)
+      })
   }
 }
 
 ///|
-/// Phase 3 of assignment: destructure in source order L->R and collect writes.
-fn FnState::extract_assign(
+/// Read `val_reg` into a prepared target in source order. Declarations bind as
+/// they are reached; assignments are queued in `writes` as `(leaf, value_reg)`.
+fn FnState::destructure(
   self : FnState,
-  pt : PrepTarget,
+  target : PrepTarget,
   val_reg : Int32,
-  writes : Array[WriteOp],
-) -> Unit raise @bytecode.CompileError {
-  match pt {
-    NameSkip => ()
-    NameLocal(dst) => writes.push(Local(dst, val_reg))
-    NameUpval(idx) => writes.push(Upval(idx, val_reg))
-    Index(base_reg, key_reg) => writes.push(Index(base_reg, key_reg, val_reg))
-    Pattern(fields, rest_opt, pos_count, line) => {
+  writes : Array[(PrepTarget, Int32)],
+) -> Unit raise @diagnostic.SyntaxError {
+  match target {
+    Skip => ()
+    Declare(name, reg, is_const) => {
+      let _ = self.emit(Move(reg, val_reg))
+      self.declare_local(name, reg, is_const)
+    }
+    Local(_) | Upval(_) | Index(_, _) => writes.push((target, val_reg))
+    Pattern(fields, rest, pos_count, line) => {
       self.line = line
       let _ = self.emit(CheckPattern(val_reg))
       let consumed : Array[Bytes] = []
@@ -1331,31 +1257,28 @@ fn FnState::extract_assign(
             self.const_bytes(b)
           }
         }
+        let queued = writes.length()
         let f_reg = self.alloc_reg()
-        let key_reg = self.alloc_reg()
-        let _ = self.emit(LoadConst(key_reg, k_idx))
-        let _ = self.emit(GetTable(f_reg, val_reg, key_reg))
-        self.free_to(key_reg)
-        match f.default {
-          Some(def_expr) => {
-            let skip = self.emit_jump(fn(pc) { JumpIfNotNil(f_reg, pc) })
-            self.compile_expr_into(def_expr, f_reg)
-            self.patch_jump(skip, self.cur_pc())
-          }
-          None => ()
+        let _ = self.emit(LoadConst(f_reg, k_idx))
+        let _ = self.emit(GetTable(f_reg, val_reg, f_reg))
+        if f.default is Some(def_expr) {
+          let skip = self.emit_jump(fn(pc) { JumpIfNotNil(f_reg, pc) })
+          self.compile_expr_into(def_expr, f_reg)
+          self.patch_jump(skip, self.cur_pc())
         }
-        self.extract_assign(f.target, f_reg, writes)
+        self.destructure(f.target, f_reg, writes)
+        // Queued writes still need their value registers.
+        if writes.length() == queued {
+          self.free_to(f_reg)
+        }
       }
-      match rest_opt {
-        Some(rest_pt) => {
-          let rest_reg = self.alloc_reg()
-          let consumed_idx = self.const_key_list(consumed)
-          let _ = self.emit(
-            TableRest(rest_reg, val_reg, pos_count, consumed_idx),
-          )
-          self.extract_assign(rest_pt, rest_reg, writes)
-        }
-        None => ()
+      if rest is Some(rest_target) {
+        self.line = line
+        let rest_reg = self.alloc_reg()
+        let _ = self.emit(
+          TableRest(rest_reg, val_reg, pos_count, self.const_key_list(consumed)),
+        )
+        self.destructure(rest_target, rest_reg, writes)
       }
     }
   }
@@ -1368,7 +1291,7 @@ fn FnState::compile_assign(
   target : @ast.Target,
   value : @ast.Expr,
   line : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   let temp_base = self.next_reg
   // Phase 1: check duplicates, constness, and evaluate Index bases/keys once L->R.
@@ -1378,22 +1301,20 @@ fn FnState::compile_assign(
   let src_reg = self.alloc_reg()
   self.compile_expr_into(value, src_reg)
   // Phase 3: destructure L->R collecting writes.
-  let writes : Array[WriteOp] = []
-  self.extract_assign(prepped, src_reg, writes)
+  let writes : Array[(PrepTarget, Int32)] = []
+  self.destructure(prepped, src_reg, writes)
   // Phase 4: emit writes in reverse order (R->L).
   self.line = line
-  for i = writes.length() - 1; i >= 0; i = i - 1 {
-    match writes[i] {
-      Local(dst, val) => {
-        let _ = self.emit(Move(dst, val))
-      }
-      Upval(idx, val) => {
-        let _ = self.emit(SetUpval(idx, val))
-      }
-      Index(base, key, val) => {
-        let _ = self.emit(SetTable(base, key, val))
-      }
-    }
+  while writes.pop() is Some((leaf, val)) {
+    let _ = self.emit(
+      match leaf {
+        Local(dst) => Move(dst, val)
+        Upval(idx) => SetUpval(idx, val)
+        Index(base, key) => SetTable(base, key, val)
+        Skip | Declare(_, _, _) | Pattern(_, _, _, _) =>
+          abort("unreachable: only assignment leaves are queued")
+      },
+    )
   }
   self.free_to(temp_base)
 }
@@ -1403,22 +1324,22 @@ fn FnState::compile_assign(
 fn FnState::compile_update(
   self : FnState,
   target : @ast.Target,
-  op : @ast.UpdateOp,
+  op : @ast.BinOp,
   rhs : @ast.Expr,
   line : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   let temp_base = self.next_reg
   match target {
     Name(id) => {
       let vref = self.resolve_var(id.name, id.line, true)
-      let old_reg = self.alloc_reg()
-      self.emit_load_var(vref, old_reg)
-      let rhs_reg = self.alloc_reg()
-      self.compile_expr_into(rhs, rhs_reg)
+      let tmp = self.alloc_reg()
+      let old_reg = self.first_operand(Name(id), rhs, tmp)
+      let rhs_reg = self.last_operand(rhs)
       self.line = line
-      self.emit_update_op(op, old_reg, old_reg, rhs_reg)
-      self.emit_store_var(vref, old_reg)
+      let dst = if vref is Local(reg) { reg } else { tmp }
+      self.emit_binop(op, dst, old_reg, rhs_reg)
+      self.emit_store_var(vref, dst)
     }
     Index(base, key, _) => {
       let base_reg = self.alloc_reg()
@@ -1428,14 +1349,13 @@ fn FnState::compile_update(
       let old_reg = self.alloc_reg()
       self.line = line
       let _ = self.emit(GetTable(old_reg, base_reg, key_reg))
-      let rhs_reg = self.alloc_reg()
-      self.compile_expr_into(rhs, rhs_reg)
+      let rhs_reg = self.last_operand(rhs)
       self.line = line
-      self.emit_update_op(op, old_reg, old_reg, rhs_reg)
+      self.emit_binop(op, old_reg, old_reg, rhs_reg)
       let _ = self.emit(SetTable(base_reg, key_reg, old_reg))
     }
     Pattern(p) =>
-      raise @bytecode.CompileError(
+      raise @diagnostic.SyntaxError(
         p.line,
         "compound assignment requires a single destination",
       )
@@ -1451,7 +1371,7 @@ fn FnState::compile_jump(
   label_opt : String?,
   value_opt : @ast.Expr?,
   line : Int32,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = line
   for i = self.labels.length() - 1; i >= 0; i = i - 1 {
     let lbl = self.labels[i]
@@ -1466,13 +1386,13 @@ fn FnState::compile_jump(
     if matches {
       if is_continue {
         if lbl.is_do {
-          raise @bytecode.CompileError(line, "continue requires a loop")
+          raise @diagnostic.SyntaxError(line, "continue requires a loop")
         }
         if lbl.is_repeat {
           let body_scope_idx = lbl.break_scope_idx
           let decl_count = self.scopes[body_scope_idx].decl_count
           lbl.repeat_continues.push((line, decl_count))
-          if self.needs_close_down_to(lbl.continue_scope_idx) {
+          if lbl.continue_scope_idx < self.scopes.length() {
             let _ = self.emit(
               CloseTo(self.scopes[lbl.continue_scope_idx].base_reg),
             )
@@ -1483,11 +1403,9 @@ fn FnState::compile_jump(
       } else {
         self.emit_send(lbl.sink, value_opt)
         if lbl.sink != Return {
-          if self.needs_close_down_to(lbl.break_scope_idx) {
-            let _ = self.emit(
-              CloseTo(self.scopes[lbl.break_scope_idx].base_reg),
-            )
-          }
+          // Always close: a closure later in the source can already have
+          // captured these scopes on an earlier pass through an inner loop.
+          let _ = self.emit(CloseTo(self.scopes[lbl.break_scope_idx].base_reg))
           let j = self.emit_jump(fn(pc) { Jump(pc) })
           lbl.break_jumps.push(j)
         }
@@ -1500,7 +1418,7 @@ fn FnState::compile_jump(
   } else {
     "no target for break"
   }
-  raise @bytecode.CompileError(line, msg)
+  raise @diagnostic.SyntaxError(line, msg)
 }
 
 ///|
@@ -1509,160 +1427,115 @@ fn FnState::compile_control(
   self : FnState,
   ctrl : @ast.Control,
   sink : Sink,
-) -> Unit raise @bytecode.CompileError {
+) -> Unit raise @diagnostic.SyntaxError {
   self.line = ctrl.line()
   match ctrl {
     If(branches, else_body, _) => {
       let end_jumps : Array[Int32] = []
       let n = branches.length()
-      for i = 0; i < n; i = i + 1 {
-        let b = branches[i]
+      for i, b in branches {
         self.line = b.line
-        let cond_reg = self.alloc_reg()
-        self.compile_expr_into(b.cond, cond_reg)
+        let temp_base = self.next_reg
+        let cond_reg = self.last_operand(b.cond)
         let next_jmp = self.emit_jump(fn(pc) { JumpIfFalse(cond_reg, pc) })
-        self.free_to(cond_reg)
-        self.push_scope()
+        self.free_to(temp_base)
+        let _ = self.push_scope()
         let exit_kind = self.compile_block(b.body, sink)
-        self.pop_scope(exit_kind == Normal || exit_kind == Yielded)
-        if exit_kind != Jumped {
-          if i < n - 1 || else_body is Some(_) {
-            end_jumps.push(self.emit_jump(fn(pc) { Jump(pc) }))
-          }
+        self.pop_scope(exit_kind != Jumped)
+        if exit_kind != Jumped && (i < n - 1 || else_body is Some(_)) {
+          end_jumps.push(self.emit_jump(fn(pc) { Jump(pc) }))
         }
         self.patch_jump(next_jmp, self.cur_pc())
       }
       match else_body {
         Some(eb) => {
-          self.push_scope()
+          let _ = self.push_scope()
           let exit_kind = self.compile_block(eb, sink)
-          self.pop_scope(exit_kind == Normal || exit_kind == Yielded)
+          self.pop_scope(exit_kind != Jumped)
         }
         None => self.emit_empty_result(sink)
       }
-      let end_pc = self.cur_pc()
-      for j in end_jumps {
-        self.patch_jump(j, end_pc)
-      }
+      self.patch_here(end_jumps)
     }
-    Do(label_opt, block, line) => {
-      self.check_no_dup_label(label_opt, line)
-      self.push_scope()
-      let do_scope_idx = self.scopes.length() - 1
-      let lbl : LabelState = {
-        name: label_opt,
-        is_do: true,
-        is_repeat: false,
+    Do(name, block, line) => {
+      let scope = self.push_scope()
+      let _ = self.push_label(
+        name,
+        line,
         sink,
-        break_scope_idx: do_scope_idx,
-        continue_scope_idx: -1,
-        break_jumps: [],
-        continue_jumps: [],
-        repeat_continues: [],
-      }
-      self.labels.push(lbl)
+        is_do=true,
+        break_scope_idx=scope,
+        continue_scope_idx=-1,
+      )
       let exit_kind = self.compile_block(block, sink)
-      self.pop_scope(exit_kind == Normal || exit_kind == Yielded)
-      let _ = self.labels.pop()
-      let done_pc = self.cur_pc()
-      for j in lbl.break_jumps {
-        self.patch_jump(j, done_pc)
-      }
+      self.pop_scope(exit_kind != Jumped)
+      self.pop_label()
     }
-    While(label_opt, cond, body, line) => {
-      self.check_no_dup_label(label_opt, line)
+    While(name, cond, body, line) => {
       let loop_top = self.cur_pc()
-      let cond_reg = self.alloc_reg()
-      self.compile_expr_into(cond, cond_reg)
+      let temp_base = self.next_reg
+      let cond_reg = self.last_operand(cond)
       let exit_jmp = self.emit_jump(fn(pc) { JumpIfFalse(cond_reg, pc) })
-      self.free_to(cond_reg)
-      self.push_scope()
-      let body_scope_idx = self.scopes.length() - 1
-      let lbl : LabelState = {
-        name: label_opt,
-        is_do: false,
-        is_repeat: false,
+      self.free_to(temp_base)
+      let scope = self.push_scope()
+      let label = self.push_label(
+        name,
+        line,
         sink,
-        break_scope_idx: body_scope_idx,
-        continue_scope_idx: body_scope_idx,
-        break_jumps: [],
-        continue_jumps: [],
-        repeat_continues: [],
-      }
-      self.labels.push(lbl)
+        break_scope_idx=scope,
+        continue_scope_idx=scope,
+      )
       let exit_kind = self.compile_block(body, Discard)
-      let again_pc = self.cur_pc()
-      for j in lbl.continue_jumps {
-        self.patch_jump(j, again_pc)
-      }
-      let reachable = exit_kind != Jumped || lbl.continue_jumps.length() > 0
+      self.patch_here(label.continue_jumps)
+      let reachable = exit_kind != Jumped || label.continue_jumps.length() > 0
       self.pop_scope(reachable)
       if reachable {
         let _ = self.emit(Jump(loop_top))
       }
-      let _ = self.labels.pop()
       self.patch_jump(exit_jmp, self.cur_pc())
       self.emit_empty_result(sink)
-      let done_pc = self.cur_pc()
-      for j in lbl.break_jumps {
-        self.patch_jump(j, done_pc)
-      }
+      self.pop_label()
     }
-    Repeat(label_opt, body, test_expr, line) => {
-      self.check_no_dup_label(label_opt, line)
-      // Allocate test_reg BEFORE repeat_body_base so CloseTo(repeat_body_base) preserves it.
+    Repeat(name, body, test_expr, line) => {
+      // Allocated below the body scope so closing the body preserves it.
       let test_reg = self.alloc_reg()
       let loop_top = self.cur_pc()
-      self.push_scope(is_repeat_body=true)
-      let body_scope_idx = self.scopes.length() - 1
-      let lbl : LabelState = {
-        name: label_opt,
-        is_do: false,
-        is_repeat: true,
+      let scope_idx = self.push_scope(is_repeat_body=true)
+      let scope = self.scopes[scope_idx]
+      let label = self.push_label(
+        name,
+        line,
         sink,
-        break_scope_idx: body_scope_idx,
-        continue_scope_idx: body_scope_idx + 1,
-        break_jumps: [],
-        continue_jumps: [],
-        repeat_continues: [],
-      }
-      self.labels.push(lbl)
+        is_repeat=true,
+        break_scope_idx=scope_idx,
+        continue_scope_idx=scope_idx + 1,
+      )
       let _ = self.compile_block(body, Discard)
-      let again_pc = self.cur_pc()
-      for j in lbl.continue_jumps {
-        self.patch_jump(j, again_pc)
-      }
-      // Evaluate `until test` while repeat body's `const close` handles remain open.
-      self.scopes[body_scope_idx].collecting_test_refs = true
+      self.patch_here(label.continue_jumps)
+      // Evaluate `until test` while the body's `const close` handles remain open.
+      scope.collecting_test_refs = true
       self.compile_expr_into(test_expr, test_reg)
-      self.scopes[body_scope_idx].collecting_test_refs = false
+      scope.collecting_test_refs = false
       // Reject any `continue` that jumped over a local referenced in `test`.
-      for cont in lbl.repeat_continues {
+      for cont in label.repeat_continues {
         let (cont_line, decls_at_cont) = cont
-        for r in self.scopes[body_scope_idx].test_ref_orders {
+        for r in scope.test_ref_orders {
           let (ord, name) = r
           if ord >= decls_at_cont {
-            raise @bytecode.CompileError(
+            raise @diagnostic.SyntaxError(
               cont_line,
               "continue jumps over local " + name,
             )
           }
         }
       }
-      // Close repeat body TBCs & upvalues immediately after `until test`.
       self.pop_scope(true)
       let _ = self.emit(JumpIfFalse(test_reg, loop_top))
       self.free_to(test_reg)
-      let _ = self.labels.pop()
       self.emit_empty_result(sink)
-      let done_pc = self.cur_pc()
-      for j in lbl.break_jumps {
-        self.patch_jump(j, done_pc)
-      }
+      self.pop_label()
     }
-    ForNum(label_opt, var_id, start, stop, step_opt, body, line) => {
-      self.check_no_dup_label(label_opt, line)
-      self.line = line
+    ForNum(name, var_id, start, stop, step_opt, body, line) => {
       // Slots: b=idx, b+1=stop, b+2=step, b+3=loop_var
       let b = self.alloc_regs(4)
       self.compile_expr_into(start, b)
@@ -1675,117 +1548,67 @@ fn FnState::compile_control(
       }
       let prep_jmp = self.emit_jump(fn(pc) { ForPrep(b, pc) })
       let body_pc = self.cur_pc()
-      // Force body_scope base_reg = b + 3 so CloseTo(b + 3) closes loop-var upvalues & body TBCs.
-      self.scopes.push({
-        base_reg: b + 3,
-        locals: Map([]),
-        has_close: false,
-        has_upval: false,
-        is_repeat_body: false,
-        decl_count: 0,
-        collecting_test_refs: false,
-        test_ref_orders: [],
-      })
-      let body_scope_idx = self.scopes.length() - 1
+      // The body scope owns the loop variable, so each iteration closes captures of it.
+      let scope = self.push_scope(base=b + 3)
       if var_id.name != "_" {
         self.check_not_builtin(var_id.name, var_id.line)
         self.declare_local(var_id.name, b + 3, true)
       }
-      let lbl : LabelState = {
-        name: label_opt,
-        is_do: false,
-        is_repeat: false,
+      let label = self.push_label(
+        name,
+        line,
         sink,
-        break_scope_idx: body_scope_idx,
-        continue_scope_idx: body_scope_idx,
-        break_jumps: [],
-        continue_jumps: [],
-        repeat_continues: [],
-      }
-      self.labels.push(lbl)
+        break_scope_idx=scope,
+        continue_scope_idx=scope,
+      )
       let _ = self.compile_block(body, Discard)
-      let again_pc = self.cur_pc()
-      for j in lbl.continue_jumps {
-        self.patch_jump(j, again_pc)
-      }
+      self.patch_here(label.continue_jumps)
       self.pop_scope(true)
       let _ = self.emit(ForLoop(b, body_pc))
-      let _ = self.labels.pop()
-      let exit_pc = self.cur_pc()
-      self.patch_jump(prep_jmp, exit_pc)
+      self.patch_jump(prep_jmp, self.cur_pc())
       self.emit_empty_result(sink)
       self.free_to(b)
-      let done_pc = self.cur_pc()
-      for j in lbl.break_jumps {
-        self.patch_jump(j, done_pc)
-      }
+      self.pop_label()
     }
-    ForIn(label_opt, target, iter_expr, body, line) => {
-      self.check_no_dup_label(label_opt, line)
-      self.line = line
-      // Outer scope owns `iter` (which may also implement `__close`).
-      self.push_scope()
-      let iter_scope_idx = self.scopes.length() - 1
+    ForIn(name, target, iter_expr, body, line) => {
+      // The outer scope owns the iterator, which may also implement `__close`.
+      let iter_scope = self.push_scope()
       let iter_reg = self.alloc_reg()
       self.compile_expr_into(iter_expr, iter_reg)
       let _ = self.emit(MarkIterClose(iter_reg))
-      self.scopes[iter_scope_idx].has_close = true
+      self.scopes[iter_scope].has_close = true
       let loop_top = self.cur_pc()
-      // Per-iteration body scope starts at res_reg.
-      self.push_scope()
-      let body_scope_idx = self.scopes.length() - 1
+      // The per-iteration scope starts at res_reg.
+      let body_scope = self.push_scope()
       let res_reg = self.alloc_reg()
       let _ = self.emit(Call(iter_reg, 0, res_reg))
       let normal_exit_jmp = self.emit_jump(fn(pc) { JumpIfNil(res_reg, pc) })
-      // Validate and destructure loop target (const, dup-checked).
-      let seen : Map[String, Bool] = Map([])
-      let names : Array[String] = []
-      self.collect_decl_names(target, seen, names)
       match target {
-        Name(id) =>
-          if id.name != "_" {
-            self.declare_local(id.name, res_reg, true)
-          }
-        _ => {
-          let reg_pool : Array[Int32] = []
-          let local_base = self.alloc_regs(names.length())
-          for i = 0; i < names.length(); i = i + 1 {
-            reg_pool.push(local_base + i)
-          }
-          let cursor = Ref(0)
-          self.destructure_decl(target, res_reg, true, reg_pool, cursor)
+        Name({ name: "_", .. }) => ()
+        Name(id) => {
+          self.check_not_builtin(id.name, id.line)
+          self.declare_local(id.name, res_reg, true)
         }
+        _ =>
+          self.destructure(self.prepare_decl(target, true, Map([])), res_reg, [])
       }
-      let lbl : LabelState = {
-        name: label_opt,
-        is_do: false,
-        is_repeat: false,
+      let label = self.push_label(
+        name,
+        line,
         sink,
-        break_scope_idx: iter_scope_idx,
-        continue_scope_idx: body_scope_idx,
-        break_jumps: [],
-        continue_jumps: [],
-        repeat_continues: [],
-      }
-      self.labels.push(lbl)
+        break_scope_idx=iter_scope,
+        continue_scope_idx=body_scope,
+      )
       let _ = self.compile_block(body, Discard)
-      let again_pc = self.cur_pc()
-      for j in lbl.continue_jumps {
-        self.patch_jump(j, again_pc)
-      }
-      // Close per-iteration TBCs & upvalues (does NOT close iter_reg).
+      self.patch_here(label.continue_jumps)
+      // Close this iteration's captures and handles, but not the iterator.
       self.pop_scope(true)
       let _ = self.emit(Jump(loop_top))
-      let _ = self.labels.pop()
-      // Normal exit closes iter_reg if it had `__close`.
-      let normal_exit_pc = self.cur_pc()
-      self.patch_jump(normal_exit_jmp, normal_exit_pc)
+      // Normal exit closes the iterator.
+      self.patch_jump(normal_exit_jmp, self.cur_pc())
       self.pop_scope(true)
       self.emit_empty_result(sink)
-      let done_pc = self.cur_pc()
-      for j in lbl.break_jumps {
-        self.patch_jump(j, done_pc)
-      }
+      self.pop_label()
     }
   }
 }
@@ -1796,7 +1619,7 @@ fn FnState::compile_block(
   self : FnState,
   block : @ast.Block,
   sink : Sink,
-) -> ExitKind raise @bytecode.CompileError {
+) -> ExitKind raise @diagnostic.SyntaxError {
   self.line = block.line
   let mut exit_kind = Normal
   for stmt in block.stmts {
@@ -1807,9 +1630,9 @@ fn FnState::compile_block(
       Update(target, op, rhs, line) =>
         self.compile_update(target, op, rhs, line)
       Call(callee, fields, line) =>
-        self.compile_call(callee, fields, line, Discard, false)
+        self.compile_call(callee, fields, line, Discard)
       OptCall(base, steps, line) =>
-        self.compile_opt_chain(base, steps, line, Discard, false)
+        self.compile_opt_chain(base, steps, line, Discard)
       Control(ctrl) => self.compile_control(ctrl, Discard)
       Return(value_opt, line) => {
         self.line = line
@@ -1842,9 +1665,9 @@ fn FnState::compile_block(
 pub fn compile(
   chunk : @ast.Block,
   source : String,
-) -> @bytecode.Proto raise @bytecode.CompileError {
+) -> @bytecode.Proto raise @diagnostic.SyntaxError {
   let root = FnState::new(source, 1, [], false, None)
-  root.push_scope()
+  let _ = root.push_scope()
   let _ = root.compile_block(chunk, Return)
   root.pop_scope(false)
   let _ = root.emit(ReturnNil)

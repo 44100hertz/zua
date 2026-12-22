@@ -22,9 +22,9 @@ fn check_proto_invariants(proto : @bytecode.Proto) -> Unit raise {
 fn compile_expect_err(chunk : @ast.Block, substr : String) -> Unit raise {
   try {
     let _ = @compiler.compile(chunk, "test.zua")
-    fail("expected CompileError containing: " + substr)
+    fail("expected SyntaxError containing: " + substr)
   } catch {
-    @bytecode.CompileError(_, msg) => assert_true(msg.contains(substr))
+    @diagnostic.SyntaxError(_, msg) => assert_true(msg.contains(substr))
     _ => fail("unexpected error type")
   }
 }

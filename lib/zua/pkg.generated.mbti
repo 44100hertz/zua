@@ -3,19 +3,20 @@ package "zua/lib/zua"
 
 import {
   "zua/lib/bytecode",
+  "zua/lib/diagnostic",
   "zua/lib/vm",
 }
 
 // Values
-pub fn check(String, String) -> Result[Unit, String]
+pub fn check(String, String) -> Result[Unit, @diagnostic.Diagnostic]
 
-pub fn compile(String, String) -> Result[@bytecode.Proto, String]
+pub fn compile(String, String) -> Result[@bytecode.Proto, @diagnostic.Diagnostic]
 
 pub fn format_result(@vm.Value) -> String?
 
 pub fn make_host((String) -> Unit, (String) -> @vm.ModuleTarget) -> @vm.Host
 
-pub fn run(String, String, (String) -> Unit, (String) -> @vm.ModuleTarget) -> Result[@vm.Value, String]
+pub fn run(String, String, (String) -> Unit, (String) -> @vm.ModuleTarget) -> Result[@vm.Value, @diagnostic.Diagnostic]
 
 // Errors
 

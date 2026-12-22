@@ -30,6 +30,12 @@ fn simple_vm(printed : Array[String]) -> @vm.VM {
 }
 
 ///|
+fn std_module(vm : @vm.VM, name : String) -> @vm.ZTable raise {
+  guard vm.std_libs[name] is Table(tbl) else { fail("no module " + name) }
+  tbl
+}
+
+///|
 fn mk_proto(
   source : String,
   param_names : Array[String],
@@ -145,7 +151,7 @@ test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
   // Test IDiv result
   match vm.run_proto(p) {
     Ok(res) => assert_num(res, -3.0)
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 
   // Test Mod result
@@ -160,7 +166,7 @@ test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
   }
   match vm.run_proto(p_mod) {
     Ok(res) => assert_num(res, 2.0)
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 
   // Test div/pow/bitwise results returned in a positional table
@@ -191,7 +197,7 @@ test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
       assert_num(res.raw_get(@vm.Value::Num(5.0)), 0.0)
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 
   // Direct VM ops: floor div/mod with zero, 32-bit JS bitwise edge cases
@@ -266,7 +272,7 @@ test "arithmetic, floor div/mod, 32-bit bitwise, and no coercion" {
   )
   match vm.run_proto(p_err) {
     Ok(_) => fail("expected error for '2' + 2")
-    Err(e) => assert_true(e.contains("bad.zua:7:"))
+    Err(e) => assert_true(e.render().contains("bad.zua:7:"))
   }
 
   // "foo" .. 1 must fail
@@ -386,7 +392,8 @@ test "zero-based sparse tables, raw_span, and std.table removal" {
   )
   match vm.run_proto(p_tbl) {
     Ok(v) => fail("expected error, got " + @vm.format_value(v))
-    Err(e) => assert_true(e.contains("module not authorized: std.table"))
+    Err(e) =>
+      assert_true(e.render().contains("module not authorized: std.table"))
   }
 }
 
@@ -501,7 +508,7 @@ test "named calls, excess-arg check before defaults, and __call forwarding" {
       }
     }
     Ok(v) => fail("expected outer table, got " + @vm.format_value(v))
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 }
 
@@ -548,7 +555,7 @@ test "proper tail recursion sum(100000)" {
   )
   match vm.run_proto(main_p) {
     Ok(res) => assert_num(res, 5000050000.0)
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 }
 
@@ -648,7 +655,7 @@ test "const close reverse order, error replacement, and pcall" {
       @bytecode.Op::Move(4, 2),
       @bytecode.Op::Call(3, 1, 3), // r3 = {ok, err}
       @bytecode.Op::Move(5, 0), // log
-      @bytecode.Op::CloseUpvals(0),
+      @bytecode.Op::CloseTo(0),
       @bytecode.Op::NewTable(6),
       @bytecode.Op::LoadConst(7, 2),
       @bytecode.Op::TablePush(6, 7, 3),
@@ -668,7 +675,7 @@ test "const close reverse order, error replacement, and pcall" {
       assert_str(outer.raw_get(@vm.Value::Num(1.0)), "b:bad;a:bad;")
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 
   // Test error replacement inside __close while remaining TBCs still close!
@@ -718,12 +725,7 @@ test "const close reverse order, error replacement, and pcall" {
     ..p_rep,
     param_names: [@utf8.encode("a"), @utf8.encode("b")],
   }
-  let cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: p_rep_fn,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let cl : @vm.ZClosure = { id: vm.fresh_id(), proto: p_rep_fn, upvals: [], }
   let res_err = try {
     let _ = vm.call_sync(
       @vm.Value::Closure(cl),
@@ -805,12 +807,7 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
       @bytecode.Op::Return(6),
     ],
   )
-  let co_cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: co_proto,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let co_cl : @vm.ZClosure = { id: vm.fresh_id(), proto: co_proto, upvals: [], }
   let co = @vm.ZThread::new(vm.fresh_id(), Some(@vm.Value::Closure(co_cl)))
   match vm.resume_thread(co, [@vm.Value::Num(4.0)], None) {
     Ok(v) => assert_num(v, 5.0)
@@ -853,7 +850,6 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
     id: vm.fresh_id(),
     proto: bad_proto,
     upvals: [],
-    require_fn: vm.require_fn,
   }
   let bad_co = @vm.ZThread::new(vm.fresh_id(), Some(@vm.Value::Closure(bad_cl)))
   match vm.resume_thread(bad_co, [make_res("a"), make_res("b")], None) {
@@ -898,12 +894,7 @@ test "coroutines: resume, yield, failed resume keeps TBCs until close, and wrap"
       @bytecode.Op::Return(1),
     ],
   )
-  let py_cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: py_proto,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let py_cl : @vm.ZClosure = { id: vm.fresh_id(), proto: py_proto, upvals: [], }
   let py_co = @vm.ZThread::new(vm.fresh_id(), Some(@vm.Value::Closure(py_cl)))
   match vm.resume_thread(py_co, [], None) {
     Ok(v) => assert_num(v, 42.0)
@@ -1091,7 +1082,7 @@ test "format_value, std.io.print, and std.math" {
   assert_eq(@vm.format_value(@vm.Value::Num(@double.neg_infinity)), "-inf")
   assert_eq(@vm.format_value(@vm.Value::Num(0.0 / 0.0)), "nan")
 
-  let io_tbl = vm.std_libs["std.io"]
+  let io_tbl = std_module(vm, "std.io")
   let print_fn = io_tbl.raw_get_str("print")
   let _ = vm.call_sync(
     print_fn,
@@ -1100,7 +1091,7 @@ test "format_value, std.io.print, and std.math" {
   )
   assert_eq(printed, ["1\tnil\t2"])
 
-  let math_tbl = vm.std_libs["std.math"]
+  let math_tbl = std_module(vm, "std.math")
   let floor_fn = math_tbl.raw_get_str("floor")
   assert_num(vm.call_sync(floor_fn, [@vm.Value::Num(3.9)], None), 3.0)
   assert_num(math_tbl.raw_get_str("mininteger"), -9007199254740991.0)
@@ -1144,12 +1135,7 @@ test "unary metamethods take 1 operand, comparisons coerce to Bool, and no primi
     ],
   )
   let mt = vm.new_table()
-  let u_cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: unary_p,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let u_cl : @vm.ZClosure = { id: vm.fresh_id(), proto: unary_p, upvals: [], }
   mt.raw_set_str("__unm", @vm.Value::Closure(u_cl))
   mt.raw_set_str("__bnot", @vm.Value::Closure(u_cl))
   mt.raw_set_str("__len", @vm.Value::Closure(u_cl))
@@ -1264,7 +1250,7 @@ test "table ops (push, spread, rest) and numeric for loops" {
       assert_num(res.raw_get(@vm.Value::Num(2.0)), 3.0) // #r0
     }
     Ok(v) => fail("expected table, got " + @vm.format_value(v))
-    Err(e) => fail(e)
+    Err(e) => fail(e.render())
   }
 }
 
@@ -1293,12 +1279,7 @@ test "MarkIterClose registers table with __close and ignores plain table" {
     @bytecode.Op::CloseTo(0),
     @bytecode.Op::ReturnNil,
   ])
-  let cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: p,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let cl : @vm.ZClosure = { id: vm.fresh_id(), proto: p, upvals: [], }
   let _ = vm.call_sync(
     @vm.Value::Closure(cl),
     [@vm.Value::Table(closable), @vm.Value::Table(plain)],
@@ -1326,7 +1307,7 @@ test "coroutine.wrap closes on error and re-raises" {
   let h = vm.new_table()
   h.set_metatable(Some(mt))
 
-  let co_tbl = vm.std_libs["std.coroutine"]
+  let co_tbl = std_module(vm, "std.coroutine")
   let wrap_fn = co_tbl.raw_get_str("wrap")
   let body_p = mk_proto(
     "wrap.zua",
@@ -1356,12 +1337,7 @@ test "coroutine.wrap closes on error and re-raises" {
       @bytecode.Op::ReturnNil,
     ],
   )
-  let body_cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: body_p,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let body_cl : @vm.ZClosure = { id: vm.fresh_id(), proto: body_p, upvals: [], }
   let wrapped = vm.call_sync(wrap_fn, [@vm.Value::Closure(body_cl)], None)
   assert_str(vm.call_sync(wrapped, [@vm.Value::Table(h)], None), "started")
   assert_eq(closed.length(), 0)
@@ -1385,12 +1361,7 @@ test "JumpIfNotTable guards tables only" {
     @bytecode.Op::LoadBool(1, false),
     @bytecode.Op::Return(1),
   ])
-  let cl : @vm.ZClosure = {
-    id: vm.fresh_id(),
-    proto: p,
-    upvals: [],
-    require_fn: vm.require_fn,
-  }
+  let cl : @vm.ZClosure = { id: vm.fresh_id(), proto: p, upvals: [], }
   let f = @vm.Value::Closure(cl)
   let dummy_fn : @vm.ZNativeFn = {
     id: vm.fresh_id(),

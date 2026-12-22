@@ -2,11 +2,12 @@
 package "zua/lib/lexer"
 
 import {
+  "zua/lib/diagnostic",
   "zua/lib/token",
 }
 
 // Values
-pub fn lex(String) -> Array[@token.Token] raise @token.LexError
+pub fn lex(String) -> Array[@token.Token] raise @diagnostic.SyntaxError
 
 // Errors
 

@@ -1,4 +1,5 @@
 import {
+  "zua/lib/diagnostic",
   "zua/lib/bytecode",
   "moonbitlang/core/math",
   "moonbitlang/core/encoding/utf8",
