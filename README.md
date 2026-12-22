@@ -1,5 +1,7 @@
 # Zua
 
+<img src="docs/zua.svg" alt="Zua logo" width="120">
+
 Zua is a small language inspired by Lua, intended for embedding. (Embedding is a goal, not yet a finished feature: a host can run programs and decide what they import, but [cannot yet offer its own functions](docs/roadmap.md#embedding).) It keeps Lua's small footprint, closures, sparse tables, and coroutines, while replacing globals and implicit conventions with strict lexical scoping, explicit module capabilities, zero-based indexing, conditional indexing (`?.`, `?[...]`), unified IEEE 754 numbers, named arguments, single-valued expressions with table destructuring, and expression-oriented control flow. Tables can also be recursively immutable snapshots. Strings are UTF-8, with Unicode scalar positions by default and explicit byte operations.
 
 ## Example
