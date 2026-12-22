@@ -2,7 +2,7 @@
 
 Zua is experimental. Prefer making existing rules compose over adding new syntax. See the [language reference](language.md) and [grammar](grammar.md) for current behavior, and [rejected features](rejected-features.md) before proposing changes.
 
-## Since 0.0.4
+## Implemented in 0.0.5
 
 - **Leftover arguments are ignored** when a function has no rest parameter. Binding one parameter both by position and by name is still an error.
 - **[Modules are frozen](language.md#modules)**, including the standard library. Keep a module's mutable state in captured locals.
