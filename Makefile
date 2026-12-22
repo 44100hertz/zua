@@ -1,4 +1,5 @@
-MOON ?= $(shell command -v moon 2>/dev/null || ls -d /nix/store/*-moonbit-v*/bin/moon 2>/dev/null | head -n 1)
+# Run inside `nix develop`, which provides every tool used here.
+MOON ?= moon
 
 .PHONY: all zua wasm zua.wasm js test check fmt clean
 
